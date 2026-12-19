@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mediaking"
+version = "0.1.0"
+description = "Private, on-device natural-language search and memories for personal photos & videos"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "torch>=2.1",
+    "transformers>=4.40",
+    "pillow>=10",
+    "pillow-heif>=0.16",
+    "numpy>=1.26",
+]
+
+[project.optional-dependencies]
+demo = ["piexif>=1.1"]
+dev = ["pytest>=8", "piexif>=1.1"]
+
+[project.scripts]
+mediaking = "mediaking.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["mediaking*"]

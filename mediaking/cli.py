@@ -1,0 +1,164 @@
+"""Command-line interface.
+
+  mediaking index ~/Pictures
+  mediaking search "三年前在杭州吃火锅的照片" --html out.html
+  mediaking memories --html memories.html
+  mediaking recap --year 2024 -o recap_2024.mp4
+"""
+from __future__ import annotations
+
+import argparse
+import sys
+from datetime import datetime
+from pathlib import Path
+
+from . import config
+
+
+def _db(args):
+    from .db import DB
+    return DB(Path(args.db).expanduser())
+
+
+def cmd_index(args):
+    from .indexer import index_folder
+    db = _db(args)
+    for folder in args.folders:
+        print(f"[index] {folder}")
+        stats = index_folder(Path(folder), db, model_name=args.model)
+        print("[index] " + ", ".join(f"{k}={v}" for k, v in stats.items()))
+
+
+def _now(args):
+    return datetime.fromisoformat(args.now) if getattr(args, "now", None) else None
+
+
+def cmd_search(args):
+    from .search import Library
+    lib = Library(_db(args))
+    if not lib.media:
+        sys.exit("Index is empty. Run `mediaking index <folder>` first.")
+    queries = [args.query] if args.query else None
+    if queries is None:  # interactive REPL: model stays loaded between queries
+        print("输入查询（空行退出）")
+        while True:
+            try:
+                q = input("🔎 ").strip()
+            except (EOFError, KeyboardInterrupt):
+                break
+            if not q:
+                break
+            _run_search(lib, q, args)
+        return
+    for q in queries:
+        _run_search(lib, q, args)
+
+
+def _run_search(lib, text, args):
+    q, hits = lib.search(text, top_k=args.top, min_score=args.min_score, now=_now(args))
+    print("解析: " + (" | ".join(q.explain) or "(无)"))
+    if not hits:
+        print("  没有找到匹配的照片或视频")
+    for h in hits:
+        r = h.rec
+        when = r["taken_at"].strftime("%Y-%m-%d %H:%M") if r["taken_at"] else "?"
+        score = f"{h.score:.3f}" if h.score is not None else "  -  "
+        extra = f" @{h.best_t:.0f}s" if r["kind"] == "video" and h.best_t is not None else ""
+        print(f"  {score}  {when}  {(r['city'] or '-'):<6}  {r['kind']:<5}  {r['path']}{extra}")
+    if args.html:
+        from .report import search_html
+        Path(args.html).write_text(search_html(q, hits), encoding="utf-8")
+        print(f"→ {args.html}")
+
+
+def cmd_memories(args):
+    from .memories import Memories
+    from .search import Library
+    lib = Library(_db(args))
+    mem = Memories(lib, gap_hours=args.gap_hours)
+    print(f"常住地（推断）: {mem.home}   事件: {len(mem.events)}   旅行: {len(mem.trips)}")
+    years = [args.year] if args.year else mem.years()
+    for y in years:
+        st = mem.year_story(y)
+        print(f"\n== {y} ==  照片 {st.photos} · 视频 {st.videos} · 城市 {len(st.cities)} · 旅行 {len(st.trips)}")
+        if st.top_labels:
+            print("   主题: " + "、".join(f"{l}×{n}" for l, n in st.top_labels))
+        for t in st.trips:
+            print(f"   ✈ {t.title}  ({t.count} 个文件)  " + " → ".join(e.label for e in t.events))
+        for e in st.events:
+            print(f"     · {e.title}  [{len(e.items)}]  封面: {Path(e.cover['path']).name}")
+    otd = mem.on_this_day(_now(args))
+    if otd:
+        print("\n那年今日: " + "；".join(f"{a}年前 {len(v)} 个" for a, v in otd))
+    if args.html:
+        from .report import memories_html
+        Path(args.html).write_text(memories_html(mem, years, otd), encoding="utf-8")
+        print(f"→ {args.html}")
+
+
+def cmd_recap(args):
+    from .memories import Memories
+    from .recap import render_recap
+    from .search import Library
+    lib = Library(_db(args))
+    mem = Memories(lib)
+    year = args.year or max(mem.years())
+    out = Path(args.output or f"recap_{year}.mp4")
+    render_recap(mem, year, out, seconds=args.seconds, max_photos=args.max_photos)
+    print(f"→ {out}")
+
+
+def cmd_stats(args):
+    db = _db(args)
+    c = db.conn
+    n = c.execute("SELECT kind, COUNT(*) FROM media GROUP BY kind").fetchall()
+    geo = c.execute("SELECT COUNT(*) FROM media WHERE lat IS NOT NULL").fetchone()[0]
+    rng = c.execute("SELECT MIN(taken_at), MAX(taken_at) FROM media").fetchone()
+    cities = c.execute("SELECT city, COUNT(*) n FROM media WHERE city IS NOT NULL GROUP BY city ORDER BY n DESC LIMIT 10").fetchall()
+    print(f"db: {db.path}\nmodel: {db.get_kv('model')}")
+    print("items: " + ", ".join(f"{k}={v}" for k, v in n) + f"   geotagged={geo}")
+    print(f"range: {rng[0]} → {rng[1]}")
+    print("cities: " + ", ".join(f"{a}({b})" for a, b in cities))
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(prog="mediaking", description="本地私有的照片/视频 AI 搜索与回忆整理")
+    p.add_argument("--db", default=str(config.DEFAULT_DB), help="index file (default: %(default)s)")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    s = sub.add_parser("index", help="index one or more folders (incremental)")
+    s.add_argument("folders", nargs="+")
+    s.add_argument("--model", default=config.MODEL_NAME)
+    s.set_defaults(func=cmd_index)
+
+    s = sub.add_parser("search", help="natural-language search; omit query for interactive mode")
+    s.add_argument("query", nargs="?")
+    s.add_argument("--top", type=int, default=20)
+    s.add_argument("--min-score", type=float, default=None)
+    s.add_argument("--html", help="write an HTML result page")
+    s.add_argument("--now", help="pretend current time (ISO), for relative dates in tests")
+    s.set_defaults(func=cmd_search)
+
+    s = sub.add_parser("memories", help="events, trips and yearly stories")
+    s.add_argument("--year", type=int)
+    s.add_argument("--gap-hours", type=float, default=4.0)
+    s.add_argument("--html")
+    s.add_argument("--now")
+    s.set_defaults(func=cmd_memories)
+
+    s = sub.add_parser("recap", help="render an annual recap video")
+    s.add_argument("--year", type=int)
+    s.add_argument("-o", "--output")
+    s.add_argument("--seconds", type=float, default=3.0)
+    s.add_argument("--max-photos", type=int, default=40)
+    s.set_defaults(func=cmd_recap)
+
+    s = sub.add_parser("stats", help="index statistics")
+    s.set_defaults(func=cmd_stats)
+
+    args = p.parse_args(argv)
+    args.func(args)
+
+
+if __name__ == "__main__":
+    main()

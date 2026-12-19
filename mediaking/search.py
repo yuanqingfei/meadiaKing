@@ -1,0 +1,76 @@
+"""Hybrid search: structured filters (time / place / type) + CLIP semantic ranking."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime
+
+import numpy as np
+
+from . import config
+from .db import DB
+from .embed import get_embedder
+from .geo import Gazetteer
+from .query import Query, parse_query, semantic_prompts
+
+
+@dataclass
+class Hit:
+    rec: dict
+    score: float | None = None
+    best_t: float | None = None  # best-matching second for videos
+
+
+class Library:
+    """In-memory view of the index (metadata + vectors) for fast repeated queries."""
+
+    def __init__(self, db: DB, model_name: str | None = None):
+        self.db = db
+        self.model_name = model_name or db.get_kv("model") or config.MODEL_NAME
+        self.media = db.all_media()
+        self.by_id = {m["id"]: m for m in self.media}
+        self.vec_ids, self.vec_ts, self.vecs = db.load_vectors()
+        self.gaz = Gazetteer(config.DATA_DIR)
+        self.points = list({(round(m["lat"], 2), round(m["lon"], 2)) for m in self.media if m["lat"] is not None})
+        self.countries = {m["country"] for m in self.media if m.get("country")}
+        years = [m["taken_at"].year for m in self.media if m["taken_at"]]
+        self.year_span = (min(years), max(years) + 1) if years else None
+
+    @property
+    def embedder(self):
+        return get_embedder(self.model_name)
+
+    def text_vector(self, prompts: list[str]) -> np.ndarray:
+        return self.embedder.text(prompts)
+
+    def media_scores(self, qvec: np.ndarray, ids: set[int] | None = None) -> dict[int, tuple[float, float]]:
+        """Max cosine similarity per media item (videos: best frame)."""
+        if self.vecs.size == 0:
+            return {}
+        sims = self.vecs @ qvec
+        out: dict[int, tuple[float, float]] = {}
+        for mid, t, sc in zip(self.vec_ids, self.vec_ts, sims):
+            mid = int(mid)
+            if ids is not None and mid not in ids:
+                continue
+            if mid not in out or sc > out[mid][0]:
+                out[mid] = (float(sc), float(t))
+        return out
+
+    def search(self, text: str, top_k: int = 20, min_score: float | None = None,
+               now: datetime | None = None) -> tuple[Query, list[Hit]]:
+        q = parse_query(text, self.gaz, now=now, known_points=self.points, year_span=self.year_span,
+                        known_countries=self.countries)
+        cands = [m for m in self.media if q.match(m)]
+        if not q.semantic:
+            cands.sort(key=lambda m: m["taken_at"] or datetime.min)
+            return q, [Hit(m) for m in cands[:top_k]]
+        qvec = self.text_vector(semantic_prompts(q.semantic))
+        scores = self.media_scores(qvec, {m["id"] for m in cands})
+        hits = [Hit(self.by_id[mid], sc, t) for mid, (sc, t) in scores.items()]
+        hits.sort(key=lambda h: h.score, reverse=True)
+        if hits:
+            # Adaptive cut-off: CLIP scores are only meaningful relative to each other, so drop
+            # results far below the best match (unless the user asked for a fixed threshold).
+            floor = min_score if min_score is not None else hits[0].score - 0.06
+            hits = [h for h in hits if h.score >= floor] or hits[:1]
+        return q, hits[:top_k]
