@@ -1,0 +1,58 @@
+name: Build desktop bundles
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  windows-x64:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install build dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[build]"
+
+      - name: Build Windows x64 bundle (with bundled model and gazetteer)
+        run: python scripts/build_desktop.py
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MediaKing-win-x64
+          path: dist/MediaKing-win-x64.zip
+          if-no-files-found: error
+
+  macos-intel:
+    # GitHub's only remaining hosted x86_64 macOS image (available until ~Aug 2027).
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install build dependencies (Intel Mac pins)
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[build]" -c packaging/constraints/macos-intel.txt
+
+      - name: Build macOS Intel bundle (with bundled model and gazetteer)
+        run: python scripts/build_desktop.py
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MediaKing-mac-x86_64
+          path: dist/MediaKing-mac-x86_64.zip
+          if-no-files-found: error
