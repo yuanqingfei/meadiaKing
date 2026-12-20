@@ -120,7 +120,7 @@ class MediaEngine:
         search-mode terms are OR-ed and ranked by the number of distinct terms matched.
         """
         from .geo import Gazetteer
-        from .ocr import search_ocr, split_terms
+        from .ocr import all_ocr_hits, search_ocr, split_terms
         from .query import parse_query
 
         db = DB(self.db_path)
@@ -135,15 +135,18 @@ class MediaEngine:
                 known_countries={m["country"] for m in media if m.get("country")},
             )
             semantic = q.semantic.strip()
-            if not semantic:
-                return []
             pool = 5000
-            hits = search_ocr(db, semantic, top_k=pool)
-            if not hits:
-                terms = split_terms(semantic)
-                if len(terms) > 1:
-                    hits = search_ocr(db, " ".join(terms), top_k=pool, require_all=False)
             has_filter = bool(q.ranges or q.months or q.hours or q.weekdays or q.places or q.kind)
+            if not semantic:
+                if not has_filter:
+                    return []
+                hits = all_ocr_hits(db, top_k=pool)
+            else:
+                hits = search_ocr(db, semantic, top_k=pool)
+                if not hits:
+                    terms = split_terms(semantic)
+                    if len(terms) > 1:
+                        hits = search_ocr(db, " ".join(terms), top_k=pool, require_all=False)
             if has_filter and hits:
                 by_id = {int(m["id"]): m for m in media}
                 hits = [h for h in hits if h["id"] in by_id and q.match(by_id[h["id"]])]

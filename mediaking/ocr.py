@@ -171,6 +171,22 @@ def _fuzzy_hits(db, terms: list[str], top_k: int) -> list[dict]:
     return hits[:top_k]
 
 
+def all_ocr_hits(db, top_k: int = 5000) -> list[dict]:
+    """All non-empty OCR rows (used when the query has filters but no content words)."""
+    rows = db.conn.execute(
+        "SELECT m.id, m.path, m.taken_at, m.city, m.kind, o.text, o.mean_score, o.line_count "
+        "FROM ocr_text o JOIN media m ON m.id=o.media_id "
+        "WHERE COALESCE(m.is_screen, 0)=1 AND o.text != '' ORDER BY m.taken_at"
+    ).fetchall()
+    return [{
+        "id": int(row["id"]), "name": Path(row["path"]).name, "kind": row["kind"],
+        "taken_at": row["taken_at"], "city": row["city"],
+        "snippet": _snippet(row["text"], [], radius=42), "match_count": 0, "terms_matched": 0,
+        "mean_score": round(float(row["mean_score"] or 0.0), 4),
+        "line_count": int(row["line_count"] or 0), "match_type": "filter",
+    } for row in rows][:top_k]
+
+
 _OCR_STOPWORDS = {"的", "了", "和", "与", "是", "在"}
 
 

@@ -101,3 +101,7 @@ def test_engine_ocr_search_uses_query_parser_filters_and_token_fallback(tmp_path
     assert hits == []
     hits = engine.search_text("2017年的发票", top_k=5)
     assert [h["name"] for h in hits] == ["invoice2017.jpg"]
+    # Filter-only queries (e.g. just “照片” / a year) still list matching OCR media.
+    hits = engine.search_text("照片", top_k=5)
+    assert {h["name"] for h in hits} == {"insurance.jpg", "invoice2017.jpg"}
+    assert all(h["match_type"] == "filter" for h in hits)

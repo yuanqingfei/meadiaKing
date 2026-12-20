@@ -166,3 +166,16 @@ OCR 结果中。结果保存在 `eval/real_2014/ocr_known_item_eval.json`（eval
 - 例：「保险的文件」即使截图里没有“文件”二字，也会因命中“保险”而返回保险说明截图；
 - 新增测试覆盖时间过滤和分词 OR 兜底，当前 **33 个测试通过**（jieba 的 pkg_resources 警告不阻塞）。
 - 这一步让 OCR 搜索真正复用了自然语言查询解析器，而不是要求用户专门输入 OCR 关键词。
+
+### OCR 标注查询扩充到 29 条（2026-12-20）
+
+新增 15 张人工核对图像/查询（保险号、Income Taxes、Citizenship Requirements、查看预订、年度报税、
+编程文章、族谱、托运单、学历认证、Service New Brunswick、购房合同、CRA 福利页、Budgeting、
+地图的「7小时40分钟」、ROGERS LTE）。通过真实 `MediaEngine.search_text` 复测 29 条：
+
+- **Top3 命中 29/29，Top1 命中 21/29**；8 条排在第 2/3 位主要是同主题相邻截图或同类页面；
+- 覆盖了中文、英文、数字、长标题、OCR 错字/换行（`上海市商业统一发票` 由分词 fallback 命中）；
+- 同时修复了 **纯过滤条件查询**：例如只输入“照片”或只给年份时，`semantic` 为空，原先 OCR 搜索返回 0，
+  现在会列出符合时间/地点/类型过滤的全部 OCR 结果（`match_type=filter`）；
+- 结果保存在 `eval/real_2014/ocr_expanded_eval.json`（本地证据）。这仍是 known-item 测试，不是
+  全库 OCR 精确率/召回率；下一步应加入「不该命中」的负样本和更自然的提问。
