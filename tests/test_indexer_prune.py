@@ -18,7 +18,8 @@ def _add(db: DB, path: str):
     db.upsert_media(
         dict(path=path, kind="photo", mtime=1.0, size=1, taken_at="2014-05-24T14:00:00",
              time_source="exif", lat=None, lon=None, city=None, city_en=None, country=None,
-             width=100, height=80, duration=None, camera=None),
+             width=100, height=80, duration=None, camera=None,
+             is_screen=0, screen_score=0.0),
         [(0.0, np.array([1.0, 0.0], dtype=np.float32))],
     )
 

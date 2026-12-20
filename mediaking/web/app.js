@@ -101,6 +101,14 @@
     $id("statModel").title = stats.model || "";
     $id("dbInfo").textContent = stats.db_path || "—";
     $id("dbInfoFooter").textContent = stats.db_path ? `索引：${stats.db_path}` : "";
+    const excluded = Number(stats.excluded_screen || 0);
+    const excludedNote = $id("excludedNote");
+    if (excluded > 0) {
+      excludedNote.hidden = false;
+      excludedNote.textContent = `已自动排除 ${excluded} 张屏幕/文档照片（不参与搜索和回忆）。`;
+    } else {
+      excludedNote.hidden = true;
+    }
 
     const capability = $id("videoCapability");
     const caps = stats.capabilities || null;
@@ -305,9 +313,13 @@
     const parts = [];
     const photos = stats.photos || 0;
     const videos = stats.videos || 0;
-    if (photos || videos) {
+    const excluded = stats.excluded_screen || 0;
+    const skipped = stats.skipped || 0;
+    const removed = stats.removed || 0;
+    if (photos || videos || excluded || skipped || removed) {
       parts.push(`照片 ${photos} 张`);
       parts.push(`视频 ${videos} 段`);
+      if (excluded) parts.push(`排除屏幕/文档 ${excluded} 张`);
       if (stats.skipped) parts.push(`跳过 ${stats.skipped} 个`);
       if (stats.removed) parts.push(`清理 ${stats.removed} 条已删除记录`);
       return `本次处理：${parts.join("，")}`;
@@ -321,10 +333,17 @@
   function summaryDone(stats) {
     const t = stats && stats.totals ? stats.totals : null;
     if (!t) return "索引完成。";
+    const extras = [];
+    if (t.excluded_screen) extras.push(`排除屏幕/文档 ${t.excluded_screen} 张`);
+    if (t.reclassified) extras.push(`重新分类 ${t.reclassified} 张旧照片`);
     if (!t.photos && !t.videos) {
-      return `扫描 ${t.scanned || 0} 个文件，没有新增或变更（已是最新）。`;
+      let text = `扫描 ${t.scanned || 0} 个文件，没有新增或变更（已是最新）。`;
+      if (extras.length) text += `本次${extras.join("，")}。`;
+      return text;
     }
     let text = `完成：新增/更新照片 ${t.photos || 0} 张、视频 ${t.videos || 0} 段`;
+    if (t.excluded_screen) text += `，排除屏幕/文档 ${t.excluded_screen} 张`;
+    if (t.reclassified) text += `，重新分类 ${t.reclassified} 张旧照片`;
     if (t.skipped) text += `，跳过 ${t.skipped} 个`;
     if (t.removed) text += `，清理 ${t.removed} 条已删除记录`;
     return `${text}。`;

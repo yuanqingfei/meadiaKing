@@ -8,6 +8,8 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
+import numpy as np
+
 from . import config
 from .db import DB
 from .embed import get_embedder
@@ -16,6 +18,7 @@ from .metadata import (
     MediaMeta, file_mtime_dt, find_ffmpeg, have_ffmpeg, load_image, read_image_meta,
     read_video_meta,
 )
+from .screen import ScreenDetector
 
 
 def iter_media(root: Path):
@@ -69,6 +72,33 @@ def extract_frames(path: Path, duration: float | None):
     return frames
 
 
+def _backfill_screen(db: DB, detector: ScreenDetector) -> int:
+    """Classify media created before the screen filter existed, reusing stored vectors.
+
+    This avoids re-running the image tower over the whole existing library; only text
+    prompt encodings are needed. Screen media lose their vectors afterwards.
+    """
+    rows = db.conn.execute(
+        "SELECT m.id, v.vec FROM media m JOIN vectors v ON v.media_id=m.id "
+        "WHERE m.screen_score IS NULL ORDER BY m.id, v.t").fetchall()
+    if not rows:
+        return 0
+    grouped: dict[int, list[np.ndarray]] = {}
+    for r in rows:
+        grouped.setdefault(int(r[0]), []).append(np.frombuffer(r[1], dtype=np.float32))
+    mids = list(grouped)
+    vecs = np.vstack([np.mean(grouped[mid], axis=0) for mid in mids]).astype(np.float32)
+    vecs = vecs / np.maximum(np.linalg.norm(vecs, axis=1, keepdims=True), 1e-8)
+    scores, masks = detector.evaluate(vecs)
+    for mid, score, blocked in zip(mids, scores, masks):
+        db.conn.execute("UPDATE media SET is_screen=?, screen_score=? WHERE id=?",
+                        (int(bool(blocked)), float(score), mid))
+        if blocked:
+            db.conn.execute("DELETE FROM vectors WHERE media_id=?", (mid,))
+    db.commit()
+    return len(mids)
+
+
 def index_folder(root: Path, db: DB, model_name: str = config.MODEL_NAME, batch_size: int = 16,
                  prune: bool = True, progress: Callable[[dict], None] | None = None) -> dict:
     """Index a folder incrementally.
@@ -102,7 +132,7 @@ def index_folder(root: Path, db: DB, model_name: str = config.MODEL_NAME, batch_
         todo.append((path, kind))
 
     stats = {"scanned": len(seen), "new_or_changed": len(todo), "photos": 0, "videos": 0,
-             "skipped": 0, "removed": 0}
+             "skipped": 0, "removed": 0, "excluded_screen": 0, "reclassified": 0}
     if prune:
         root_resolved = root.resolve()
         gone = []
@@ -119,11 +149,20 @@ def index_folder(root: Path, db: DB, model_name: str = config.MODEL_NAME, batch_
             db.delete_paths(gone)
             stats["removed"] = len(gone)
     emit({"stage": "scan", "scanned": len(seen), "pending": len(todo), "removed": stats["removed"]})
-    if not todo:
+    unscored = db.conn.execute("SELECT COUNT(*) FROM media WHERE screen_score IS NULL").fetchone()[0]
+    if not todo and not unscored:
         db.commit()
         return stats
 
     emb = get_embedder(model_name)
+    detector = ScreenDetector(emb)
+    if unscored:
+        stats["reclassified"] = _backfill_screen(db, detector)
+        if stats["reclassified"]:
+            print(f"  reclassified {stats['reclassified']} existing items (screen/document filter)", flush=True)
+    if not todo:
+        db.commit()
+        return stats
     db.set_kv("model", model_name)
     ffmpeg_ok = have_ffmpeg()
     t0 = time.time()
@@ -146,10 +185,17 @@ def index_folder(root: Path, db: DB, model_name: str = config.MODEL_NAME, batch_
                 stats["skipped"] += 1
         if imgs:
             vecs = emb.images(imgs)
-            for rec, v in zip(recs, vecs):
-                db.upsert_media(rec, [(0.0, v)])
+            scores, blocked = detector.evaluate(vecs)
+            for rec, v, score, is_screen in zip(recs, vecs, scores, blocked):
+                rec["screen_score"] = float(score)
+                rec["is_screen"] = int(bool(is_screen))
+                if is_screen:
+                    db.upsert_media(rec, [])
+                    stats["excluded_screen"] += 1
+                else:
+                    db.upsert_media(rec, [(0.0, v)])
+                    stats["photos"] += 1
             db.commit()
-            stats["photos"] += len(imgs)
         done = min(i + batch_size, len(photos))
         print(f"  photos {done}/{len(photos)}  ({time.time() - t0:.0f}s)", flush=True)
         emit({"stage": "photos", "done": done, "total": len(photos)})
@@ -165,9 +211,19 @@ def index_folder(root: Path, db: DB, model_name: str = config.MODEL_NAME, batch_
             if not frames:
                 raise RuntimeError("no frames decoded")
             vecs = emb.images([im for _, im in frames])
-            db.upsert_media(_record(p, "video", meta, gaz), [(t, v) for (t, _), v in zip(frames, vecs)])
+            rec = _record(p, "video", meta, gaz)
+            mean_vec = np.mean(vecs, axis=0)
+            mean_vec = mean_vec / max(float(np.linalg.norm(mean_vec)), 1e-8)
+            scores, blocked = detector.evaluate(mean_vec)
+            rec["screen_score"] = float(scores[0])
+            rec["is_screen"] = int(bool(blocked[0]))
+            if blocked[0]:
+                db.upsert_media(rec, [])
+                stats["excluded_screen"] += 1
+            else:
+                db.upsert_media(rec, [(t, v) for (t, _), v in zip(frames, vecs)])
+                stats["videos"] += 1
             db.commit()
-            stats["videos"] += 1
         except Exception as e:
             print(f"  ! skip {p.name}: {e}")
             stats["skipped"] += 1

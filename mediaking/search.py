@@ -26,9 +26,15 @@ class Library:
     def __init__(self, db: DB, model_name: str | None = None):
         self.db = db
         self.model_name = model_name or db.get_kv("model") or config.MODEL_NAME
-        self.media = db.all_media()
+        # Screen captures / document photos are kept for metadata/audit but never enter
+        # search, events, covers or recaps (see mediaking.screen).
+        self.media = [m for m in db.all_media() if not m.get("is_screen")]
         self.by_id = {m["id"]: m for m in self.media}
         self.vec_ids, self.vec_ts, self.vecs = db.load_vectors()
+        if len(self.vec_ids):
+            keep = np.fromiter((int(i) in self.by_id for i in self.vec_ids), dtype=bool,
+                               count=len(self.vec_ids))
+            self.vec_ids, self.vec_ts, self.vecs = self.vec_ids[keep], self.vec_ts[keep], self.vecs[keep]
         self.gaz = Gazetteer(config.DATA_DIR)
         self.points = list({(round(m["lat"], 2), round(m["lon"], 2)) for m in self.media if m["lat"] is not None})
         self.countries = {m["country"] for m in self.media if m.get("country")}

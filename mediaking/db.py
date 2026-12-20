@@ -17,7 +17,9 @@ CREATE TABLE IF NOT EXISTS media(
     lat REAL, lon REAL,
     city TEXT, city_en TEXT, country TEXT,
     width INTEGER, height INTEGER, duration REAL, camera TEXT,
-    indexed_at TEXT
+    indexed_at TEXT,
+    is_screen INTEGER NOT NULL DEFAULT 0,   -- screen/document photo excluded from search
+    screen_score REAL                         -- CLIP zero-shot score used for the decision
 );
 CREATE INDEX IF NOT EXISTS idx_media_taken ON media(taken_at);
 CREATE TABLE IF NOT EXISTS vectors(
@@ -38,6 +40,16 @@ class DB:
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA foreign_keys=ON")
         self.conn.executescript(SCHEMA)
+        self._migrate()
+
+    def _migrate(self):
+        """Add columns that were introduced after the first release (idempotent)."""
+        cols = {r[1] for r in self.conn.execute("PRAGMA table_info(media)")}
+        if "is_screen" not in cols:
+            self.conn.execute("ALTER TABLE media ADD COLUMN is_screen INTEGER NOT NULL DEFAULT 0")
+        if "screen_score" not in cols:
+            self.conn.execute("ALTER TABLE media ADD COLUMN screen_score REAL")
+        self.conn.commit()
 
     # ---------------------------------------------------------------- kv
     def get_kv(self, key: str) -> str | None:
@@ -49,9 +61,9 @@ class DB:
         self.conn.commit()
 
     # ---------------------------------------------------------------- media
-    def existing(self) -> dict[str, tuple[int, float, int]]:
-        return {r["path"]: (r["id"], r["mtime"], r["size"])
-                for r in self.conn.execute("SELECT id,path,mtime,size FROM media")}
+    def existing(self) -> dict[str, tuple[int, float, int, float | None]]:
+        return {r["path"]: (r["id"], r["mtime"], r["size"], r["screen_score"])
+                for r in self.conn.execute("SELECT id,path,mtime,size,screen_score FROM media")}
 
     def upsert_media(self, rec: dict, vectors: list[tuple[float, np.ndarray]]) -> int:
         cur = self.conn.cursor()

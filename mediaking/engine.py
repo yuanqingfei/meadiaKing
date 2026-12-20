@@ -18,7 +18,8 @@ from .indexer import index_folder
 from .metadata import video_capabilities
 from .search import Hit, Library
 
-_STAT_KEYS = ("scanned", "new_or_changed", "photos", "videos", "skipped", "removed")
+_STAT_KEYS = ("scanned", "new_or_changed", "photos", "videos", "skipped", "removed",
+              "excluded_screen", "reclassified")
 
 
 class MediaEngine:
@@ -68,14 +69,19 @@ class MediaEngine:
         db = DB(self.db_path)
         try:
             conn = db.conn
+            visible = "COALESCE(is_screen, 0)=0"
             kinds = {r["kind"]: r["n"] for r in conn.execute(
-                "SELECT kind, COUNT(*) AS n FROM media GROUP BY kind")}
+                f"SELECT kind, COUNT(*) AS n FROM media WHERE {visible} GROUP BY kind")}
             total = sum(kinds.values())
-            geo = conn.execute("SELECT COUNT(*) FROM media WHERE lat IS NOT NULL").fetchone()[0]
+            excluded_screen = conn.execute(
+                "SELECT COUNT(*) FROM media WHERE COALESCE(is_screen, 0)=1").fetchone()[0]
+            geo = conn.execute(
+                f"SELECT COUNT(*) FROM media WHERE lat IS NOT NULL AND {visible}").fetchone()[0]
             vectors = conn.execute("SELECT COUNT(*) FROM vectors").fetchone()[0]
-            lo, hi = conn.execute("SELECT MIN(taken_at), MAX(taken_at) FROM media").fetchone()
+            lo, hi = conn.execute(
+                f"SELECT MIN(taken_at), MAX(taken_at) FROM media WHERE {visible}").fetchone()
             cities = [{"name": r["city"], "count": r["n"]} for r in conn.execute(
-                "SELECT city, COUNT(*) AS n FROM media WHERE city IS NOT NULL "
+                f"SELECT city, COUNT(*) AS n FROM media WHERE city IS NOT NULL AND {visible} "
                 "GROUP BY city ORDER BY n DESC LIMIT 20")]
             last_indexed = conn.execute("SELECT MAX(indexed_at) FROM media").fetchone()[0]
             try:
@@ -89,6 +95,7 @@ class MediaEngine:
                 "total": total,
                 "photos": kinds.get("photo", 0),
                 "videos": kinds.get("video", 0),
+                "excluded_screen": excluded_screen,
                 "geotagged": geo,
                 "vectors": vectors,
                 "range": {"min": lo, "max": hi} if lo else None,

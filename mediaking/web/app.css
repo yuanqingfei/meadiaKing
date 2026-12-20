@@ -250,6 +250,13 @@ a { color: inherit; }
   word-break: break-word;
 }
 
+.excluded-note {
+  margin: -4px 4px 14px;
+  color: #94a2ba;
+  font-size: 12px;
+  line-height: 1.65;
+}
+
 .search-card {
   padding: 16px;
   border: 1px solid var(--line);

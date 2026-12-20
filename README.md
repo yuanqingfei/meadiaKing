@@ -1,6 +1,6 @@
 # MediaKing · 本地私有的照片/视频 AI 搜索与回忆整理
 
-> 当前版本：**0.5**（桌面试用版，Windows x64 / Intel Mac）
+> 当前版本：**0.5.1**（桌面试用版，Windows x64 / Intel Mac）
 > 一句话找到 “三年前在杭州吃火锅的照片”，并自动把相册整理成 **事件 → 旅行 → 年度故事 → 年度回忆视频**。
 > **全部在本机运行**：不上传任何照片、不调用任何云端 API（模型和离线地名库首次下载后即可断网使用）。
 
@@ -33,6 +33,12 @@ Web 服务只绑定 `127.0.0.1`，不开放局域网或公网，照片、缩略�
 
 当前 Web 第一版包含：**相册概览、索引/增量更新任务与进度、自然语言搜索、缩略图与原图查看**。
 `memories` / `recap` 仍在 Engine 层，下一阶段接入同一个界面。
+
+索引时会自动排除**屏幕/文档照片**：复用同一份 CLIP 图片向量做零样本判别（[`screen.py`](mediaking/screen.py)），
+命中的照片只保留元数据、不写向量，不进入搜索、回忆事件、封面和年度视频，页面会显示“已自动排除 N 张”。
+该规则在 177 张真实相册上校准（38/38 张屏幕翻拍全部召回；会议投影也会被排除）。阈值可用
+`MEDIAKING_SCREEN_MEAN` / `MEDIAKING_SCREEN_MAX` 调整。旧数据库下次运行 `index` 时会用已存向量自动回填分类，
+无需重新跑图像模型。OCR 尚未接入，等以后有可信文字识别时再把截图作为单独的可选搜索源。
 
 视频无需单独安装 ffmpeg：`imageio-ffmpeg` 自带一份静态 ffmpeg。装了系统 `ffmpeg`/`ffprobe` 会优先使用；
 也可以用 `MEDIAKING_FFMPEG` / `MEDIAKING_FFPROBE` 指定路径。缺少 ffprobe 时会回退解析 `ffmpeg -i` 的
@@ -99,6 +105,7 @@ python scripts/make_demo_library.py demo_library
 | [`indexer.py`](mediaking/indexer.py) | 增量索引、视频抽帧 |
 | [`query.py`](mediaking/query.py) | 中文/英文自然语言 → 结构化查询 |
 | [`search.py`](mediaking/search.py) | 过滤 + 语义排序 + 低置信度提示（默认不隐藏结果） |
+| [`screen.py`](mediaking/screen.py) | 零样本屏幕/文档识别，索引时排除无关截图 |
 | [`memories.py`](mediaking/memories.py) | 事件、旅行、年度故事、那年今日 |
 | [`recap.py`](mediaking/recap.py) | 年度回忆视频（标题卡 / Ken Burns / 转场） |
 | [`report.py`](mediaking/report.py) | 自包含 HTML 报告 |

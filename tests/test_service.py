@@ -145,6 +145,30 @@ def test_service_search_validation(monkeypatch, tmp_path):
     assert ei.value.code == "folder_not_found"
 
 
+def test_screen_media_is_excluded_from_search_and_stats(monkeypatch, tmp_path):
+    _isolate(monkeypatch)
+    db_path = tmp_path / "index.db"
+    db = DB(db_path)
+    for name, is_screen in (("screen.jpg", 1), ("sea.jpg", 0)):
+        db.upsert_media(
+            dict(path=str(tmp_path / name), kind="photo", mtime=1.0, size=1,
+                 taken_at="2014-05-24T14:00:00", time_source="exif", lat=None, lon=None,
+                 city=None, city_en=None, country=None, width=100, height=80,
+                 duration=None, camera=None, is_screen=is_screen,
+                 screen_score=0.05 if is_screen else -0.03),
+            [(0.0, np.array([1.0, 0.0], dtype=np.float32))],
+        )
+    db.commit()
+    db.conn.close()
+
+    service = MediaService(db_path=db_path)
+    stats = service.stats()
+    assert stats["total"] == 1 and stats["photos"] == 1
+    assert stats["excluded_screen"] == 1
+    result = service.search("海边的照片", top_k=5)
+    assert [h["name"] for h in result["hits"]] == ["sea.jpg"]
+
+
 def test_background_index_job_and_indexed_folders(monkeypatch, tmp_path):
     _isolate(monkeypatch)
     service = MediaService(db_path=tmp_path / "index.db")

@@ -116,12 +116,14 @@ def cmd_recap(args):
 def cmd_stats(args):
     db = _db(args)
     c = db.conn
-    n = c.execute("SELECT kind, COUNT(*) FROM media GROUP BY kind").fetchall()
-    geo = c.execute("SELECT COUNT(*) FROM media WHERE lat IS NOT NULL").fetchone()[0]
-    rng = c.execute("SELECT MIN(taken_at), MAX(taken_at) FROM media").fetchone()
-    cities = c.execute("SELECT city, COUNT(*) n FROM media WHERE city IS NOT NULL GROUP BY city ORDER BY n DESC LIMIT 10").fetchall()
+    visible = "COALESCE(is_screen, 0)=0"
+    n = c.execute(f"SELECT kind, COUNT(*) FROM media WHERE {visible} GROUP BY kind").fetchall()
+    geo = c.execute(f"SELECT COUNT(*) FROM media WHERE lat IS NOT NULL AND {visible}").fetchone()[0]
+    rng = c.execute(f"SELECT MIN(taken_at), MAX(taken_at) FROM media WHERE {visible}").fetchone()
+    cities = c.execute(f"SELECT city, COUNT(*) n FROM media WHERE city IS NOT NULL AND {visible} GROUP BY city ORDER BY n DESC LIMIT 10").fetchall()
+    excluded = c.execute("SELECT COUNT(*) FROM media WHERE COALESCE(is_screen, 0)=1").fetchone()[0]
     print(f"db: {db.path}\nmodel: {db.get_kv('model')}")
-    print("items: " + ", ".join(f"{k}={v}" for k, v in n) + f"   geotagged={geo}")
+    print("items: " + ", ".join(f"{k}={v}" for k, v in n) + f"   geotagged={geo}   excluded_screen={excluded}")
     print(f"range: {rng[0]} → {rng[1]}")
     print("cities: " + ", ".join(f"{a}({b})" for a, b in cities))
 
