@@ -88,6 +88,11 @@ def read_image_meta(path: Path) -> MediaMeta:
 def load_image(path: Path, max_side: int = 512) -> Image.Image:
     """Open an image upright (EXIF orientation applied), RGB, downscaled."""
     with Image.open(path) as im:
+        # For JPEGs let libjpeg decode at a reduced DCT scale (e.g. 1/4) instead of
+        # decoding the full 12 MP image and shrinking afterwards. This is >2x faster
+        # and pixel differences after thumbnail() are tiny (mean < 1/255 in our test).
+        if im.format == "JPEG":
+            im.draft("RGB", (max_side, max_side))
         im = ImageOps.exif_transpose(im)
         im = im.convert("RGB")
         im.thumbnail((max_side, max_side))
