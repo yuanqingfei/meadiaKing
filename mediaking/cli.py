@@ -110,7 +110,8 @@ def cmd_search_text(args):
         print("没有找到图片文字匹配（OCR 是否已建立？运行一次 index 即可补上）")
     for h in hits:
         when = (h.get("taken_at") or "?").replace("T", " ")[:16]
-        print(f"  {when}  {(h.get('city') or '-'):<6}  {h['name']}  ×{h['match_count']}")
+        fuzzy = "  [近似匹配]" if h.get("match_type") == "fuzzy" else ""
+        print(f"  {when}  {(h.get('city') or '-'):<6}  {h['name']}  ×{h['match_count']}{fuzzy}")
         print("    " + h["snippet"])
 
 

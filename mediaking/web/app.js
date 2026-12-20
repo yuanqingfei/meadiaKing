@@ -287,7 +287,8 @@
     body.appendChild(snippet);
     const meta = document.createElement("div");
     meta.className = "ocr-meta";
-    meta.textContent = `${fmtDateTime(hit.taken_at)} · ${hit.city || "无定位"} · ${hit.name}`;
+    const fuzzy = hit.match_type === "fuzzy" ? " · 近似匹配（OCR 可能漏字）" : "";
+    meta.textContent = `${fmtDateTime(hit.taken_at)} · ${hit.city || "无定位"} · ${hit.name}${fuzzy}`;
     body.appendChild(meta);
     card.appendChild(body);
     return card;

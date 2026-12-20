@@ -56,3 +56,19 @@ def test_backfill_only_ocrads_screen_media_and_is_idempotent(monkeypatch, tmp_pa
     assert ocr.pending_count(db) == 0
     assert ocr.backfill(db)["processed"] == 0
     db.conn.close()
+
+
+def test_fuzzy_fallback_survives_one_missing_ocr_character(tmp_path):
+    db = DB(tmp_path / "index.db")
+    _add(db, "invoice.jpg", 1)
+    db.conn.execute(
+        "INSERT INTO ocr_text(media_id,text,line_count,mean_score) SELECT id,?,5,0.95 FROM media",
+        ("发票\n上海市商业统\n发票代码：131000921351\n发票联\n发票号码：02699025",),
+    )
+    db.conn.commit()
+    hits = ocr.search_ocr(db, "上海市商业统一发票")
+    assert len(hits) == 1 and hits[0]["name"] == "invoice.jpg"
+    assert hits[0]["match_type"] == "fuzzy"
+    assert hits[0]["coverage"] >= 0.7
+    assert ocr.search_ocr(db, "完全不存在的一段长句子") == []
+    db.conn.close()

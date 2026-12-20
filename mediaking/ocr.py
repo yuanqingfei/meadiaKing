@@ -7,6 +7,7 @@ findable without mixing them back into the photo/CLIP results.
 from __future__ import annotations
 
 import threading
+import re
 from datetime import datetime
 from pathlib import Path
 
@@ -123,6 +124,53 @@ def _snippet(text: str, terms: list[str], radius: int = 42) -> str:
     return ("…" if start > 0 else "") + piece + ("…" if end < len(text) else "")
 
 
+def _bigrams(text: str) -> set[str]:
+    text = re.sub(r"\s+", "", text.lower())
+    return {text[i:i + 2] for i in range(len(text) - 1)}
+
+
+def _fuzzy_hits(db, terms: list[str], top_k: int) -> list[dict]:
+    """Fallback for OCR errors/line breaks: character-bigram overlap with the query.
+
+    Example: OCR reads "上海市商业统\\n发票" for the real title "上海市商业统一发票".
+    7 of 8 query bigrams still match, while exact substring search returns nothing.
+    """
+    query = re.sub(r"\s+", "", "".join(terms)).lower()
+    qb = _bigrams(query)
+    if len(query) < 4 or not qb:
+        return []
+    rows = db.conn.execute(
+        "SELECT m.id, m.path, m.taken_at, m.city, m.kind, o.text, o.mean_score, o.line_count "
+        "FROM ocr_text o JOIN media m ON m.id=o.media_id "
+        "WHERE COALESCE(m.is_screen, 0)=1 AND o.text != ''"
+    ).fetchall()
+    scored = []
+    for row in rows:
+        overlap = len(qb & _bigrams(row["text"])) / len(qb)
+        if overlap >= 0.65:
+            scored.append((overlap, row))
+    if not scored:
+        return []
+    best = max(score for score, _ in scored)
+    # Keep only results close to the best coverage, so a broad long word does not
+    # pull in unrelated documents; short 4-character queries rarely qualify.
+    hits = []
+    for overlap, row in scored:
+        if overlap < best - 0.15:
+            continue
+        text = row["text"]
+        hits.append({
+            "id": int(row["id"]), "name": Path(row["path"]).name, "kind": row["kind"],
+            "taken_at": row["taken_at"], "city": row["city"],
+            "snippet": _snippet(text, [], radius=42), "match_count": 0,
+            "mean_score": round(float(row["mean_score"] or 0.0), 4),
+            "line_count": int(row["line_count"] or 0), "match_type": "fuzzy",
+            "coverage": round(overlap, 3),
+        })
+    hits.sort(key=lambda h: (-h["coverage"], -h["mean_score"], h["taken_at"] or ""))
+    return hits[:top_k]
+
+
 def search_ocr(db, query: str, top_k: int = 20) -> list[dict]:
     """Substring search over OCR text; multiple whitespace-separated terms are AND-ed."""
     terms = [t for t in (query or "").strip().split() if t]
@@ -149,6 +197,7 @@ def search_ocr(db, query: str, top_k: int = 20) -> list[dict]:
             "snippet": _snippet(text, terms), "match_count": sum(counts),
             "mean_score": round(float(row["mean_score"] or 0.0), 4),
             "line_count": int(row["line_count"] or 0),
+            "match_type": "exact",
         })
     hits.sort(key=lambda h: (-h["match_count"], -h["mean_score"], h["taken_at"] or ""))
-    return hits[:top_k]
+    return hits[:top_k] or _fuzzy_hits(db, terms, top_k)
