@@ -81,7 +81,7 @@ def test_engine_ocr_search_uses_query_parser_filters_and_token_fallback(tmp_path
     db.conn.execute(
         "INSERT INTO ocr_text(media_id,text,line_count,mean_score) "
         "SELECT id,?,2,0.95 FROM media WHERE path LIKE ?",
-        ("员工保险事项说明", "%insurance.jpg"),
+        ("员工在保险公司的说明", "%insurance.jpg"),
     )
     db.conn.execute(
         "INSERT INTO ocr_text(media_id,text,line_count,mean_score) "
@@ -93,8 +93,8 @@ def test_engine_ocr_search_uses_query_parser_filters_and_token_fallback(tmp_path
     from mediaking.engine import MediaEngine
 
     engine = MediaEngine(tmp_path / "index.db")
-    # “保险的文件”: semantic tokens 保险/文件, OCR only contains 保险 -> OR fallback.
-    hits = engine.search_text("保险的文件", top_k=5)
+    # “员工保险”: OCR has 员工 and 保险 but not the contiguous phrase -> OR fallback.
+    hits = engine.search_text("员工保险", top_k=5)
     assert [h["name"] for h in hits] == ["insurance.jpg"]
     # 时间限制沿用 AI 照片搜索的解析器，不会返回 2017 的发票。
     hits = engine.search_text("2014年的发票", top_k=5)
@@ -105,3 +105,14 @@ def test_engine_ocr_search_uses_query_parser_filters_and_token_fallback(tmp_path
     hits = engine.search_text("照片", top_k=5)
     assert {h["name"] for h in hits} == {"insurance.jpg", "invoice2017.jpg"}
     assert all(h["match_type"] == "filter" for h in hits)
+    # A single incidental token (“力学” in a transcript) must not pass the 60% coverage gate.
+    more = DB(tmp_path / "index.db")
+    _add(more, "physics.jpg", 1)
+    more.conn.execute(
+        "INSERT OR REPLACE INTO ocr_text(media_id,text,line_count,mean_score) "
+        "SELECT id,?,3,0.95 FROM media WHERE path LIKE ?",
+        ("环境流体力学 成绩 81", "%physics.jpg"),
+    )
+    more.commit()
+    more.conn.close()
+    assert engine.search_text("量子力学教科书", top_k=5) == []

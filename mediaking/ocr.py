@@ -188,6 +188,8 @@ def all_ocr_hits(db, top_k: int = 5000) -> list[dict]:
 
 
 _OCR_STOPWORDS = {"的", "了", "和", "与", "是", "在"}
+# User-intent words that describe the medium, not likely content on the screenshot.
+_OCR_INTENT_WORDS = {"截图", "扫描件", "扫描"}
 
 
 def split_terms(semantic: str) -> list[str]:
@@ -204,11 +206,46 @@ def split_terms(semantic: str) -> list[str]:
     out = []
     for piece in pieces:
         term = piece.strip()
-        if not term or term in _OCR_STOPWORDS or re.fullmatch(r"[\W_]+", term):
+        if (not term or term in _OCR_STOPWORDS or term in _OCR_INTENT_WORDS
+                or re.fullmatch(r"[\W_]+", term)):
             continue
         if term not in out:
             out.append(term)
+    # jieba search-mode emits single-character fragments such as “买”“交”“拍”;
+    # for multi-character queries these dominate OR matching with noise.
+    if any(len(term) > 1 for term in out):
+        out = [term for term in out if len(term) > 1]
     return out
+
+
+TOKEN_COVERAGE_THRESHOLD = 0.60
+
+
+def content_text(semantic: str) -> str:
+    """Remove intent words (截图/扫描件) before measuring term coverage."""
+    compact = re.sub(r"\s+", "", semantic or "")
+    for word in sorted(_OCR_INTENT_WORDS, key=len, reverse=True):
+        compact = compact.replace(word, "")
+    return compact
+
+
+def terms_coverage(query: str, matched_terms: list[str]) -> float:
+    """Fraction of non-whitespace query characters covered by matched terms."""
+    compact = re.sub(r"\s+", "", query).lower()
+    if not compact:
+        return 0.0
+    covered = [False] * len(compact)
+    for term in matched_terms:
+        token = term.lower()
+        start = 0
+        while token:
+            pos = compact.find(token, start)
+            if pos < 0:
+                break
+            for i in range(pos, pos + len(token)):
+                covered[i] = True
+            start = pos + 1
+    return sum(covered) / len(compact)
 
 
 def search_ocr(db, query: str, top_k: int = 20, require_all: bool = True) -> list[dict]:
@@ -247,6 +284,7 @@ def search_ocr(db, query: str, top_k: int = 20, require_all: bool = True) -> lis
             "match_type": "exact",
             "terms_matched": sum(1 for c in counts if c > 0),
             "terms_total": len(terms),
+            "matched_terms": [t for t, c in zip(terms, counts) if c > 0],
         })
     hits.sort(key=lambda h: (-h["terms_matched"], -h["match_count"], -h["mean_score"],
                              h["taken_at"] or ""))

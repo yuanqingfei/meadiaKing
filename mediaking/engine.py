@@ -117,10 +117,12 @@ class MediaEngine:
 
         The NLP query parser strips phrases like “三年前”“杭州的照片” and leaves the
         content word(s). Exact OCR lookup is tried first; if it has no hit, jieba
-        search-mode terms are OR-ed and ranked by the number of distinct terms matched.
+        search-mode terms are OR-ed, kept only when they cover at least 60% of the cleaned
+        content characters, then ranked by coverage and matched-term count.
         """
         from .geo import Gazetteer
-        from .ocr import all_ocr_hits, search_ocr, split_terms
+        from .ocr import (TOKEN_COVERAGE_THRESHOLD, all_ocr_hits, content_text, search_ocr,
+                          split_terms, terms_coverage)
         from .query import parse_query
 
         db = DB(self.db_path)
@@ -145,8 +147,20 @@ class MediaEngine:
                 hits = search_ocr(db, semantic, top_k=pool)
                 if not hits:
                     terms = split_terms(semantic)
-                    if len(terms) > 1:
+                    if terms:
                         hits = search_ocr(db, " ".join(terms), top_k=pool, require_all=False)
+                        kept = []
+                        for hit in hits:
+                            coverage = terms_coverage(content_text(semantic),
+                                                       hit.get("matched_terms", []))
+                            if coverage >= TOKEN_COVERAGE_THRESHOLD:
+                                hit["match_type"] = "tokens"
+                                hit["coverage"] = round(coverage, 3)
+                                kept.append(hit)
+                        kept.sort(key=lambda h: (-h["coverage"], -h["terms_matched"],
+                                                 -h["match_count"], -h["mean_score"],
+                                                 h["taken_at"] or ""))
+                        hits = kept
             if has_filter and hits:
                 by_id = {int(m["id"]): m for m in media}
                 hits = [h for h in hits if h["id"] in by_id and q.match(by_id[h["id"]])]
