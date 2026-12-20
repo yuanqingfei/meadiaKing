@@ -143,6 +143,23 @@ torch ≥ 2.6，所以 Mac Intel 构建必须使用 [macos-intel.txt](packaging/
 
 `--no-model` 可以构建不内置模型的小包（首次启动从 Hugging Face 下载）；`--no-zip` 只生成目录。
 
+## 路线图 & ONNX Runtime 推理（可选）
+
+对标 GitHub 项目的调研与优先级见 [docs/ROADMAP.md](docs/ROADMAP.md)（Immich 的 OCR/混合筛选、
+LibrePhotos 的 ONNX Runtime + 按需模型、digiKam 的挑片/去重等）。
+
+当前在落地 **ONNX Runtime 后端**，作为可选加速/瘦身路径（默认仍是 PyTorch）：
+
+```bash
+pip install -e ".[onnx]"
+python scripts/export_onnx.py                  # 生成 image_fp32 + text_fp32 + int8 模型
+$env:MEDIAKING_BACKEND = "onnx"                # 或 MEDIAKING_BACKEND=onnx
+$env:MEDIAKING_ONNX_VARIANT = "int8"           # 或 fp32
+mediaking --db new.db index <folder>           # ONNX 向量需重建索引，不要混用旧库
+```
+
+模型目录默认 `~/.mediaking/models/onnx`，可用 `MEDIAKING_ONNX_DIR` 修改。切换后端后必须重建向量索引。
+
 ## 原型的局限 & 下一步
 
 - **移动端**：目前是桌面 Python 原型。上手机可将 Chinese-CLIP 导出为 Core ML / TFLite（图像塔约 85M 参数，可量化到 INT8），在充电时后台建索引。

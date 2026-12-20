@@ -63,10 +63,21 @@ class Embedder:
         return self._norm(v)
 
 
-_cached: dict[str, Embedder] = {}
+_cached: dict[str, object] = {}
 
 
-def get_embedder(model_name: str) -> Embedder:
+def get_embedder(model_name: str):
+    """Return a cached embedder; MEDIAKING_BACKEND=onnx selects the ONNX Runtime backend."""
+    backend = os.environ.get("MEDIAKING_BACKEND", "torch").strip().lower()
+    if backend in ("onnx", "onnxruntime"):
+        variant = (os.environ.get("MEDIAKING_ONNX_VARIANT") or "int8").strip().lower()
+        key = f"onnx:{variant}:{model_name}"
+        if key not in _cached:
+            from .embed_onnx import OnnxEmbedder
+
+            print(f"[model] loading {model_name} via ONNX Runtime ({variant})…")
+            _cached[key] = OnnxEmbedder(model_name, variant=variant)
+        return _cached[key]
     if model_name not in _cached:
         print(f"[model] loading {model_name} (local inference)…")
         _cached[model_name] = Embedder(model_name)

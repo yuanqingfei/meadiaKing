@@ -12,6 +12,12 @@ DATA_DIR = HOME / "data"
 # get_image_features / get_text_features also works (set MEDIAKING_MODEL).
 MODEL_NAME = os.environ.get("MEDIAKING_MODEL", "OFA-Sys/chinese-clip-vit-base-patch16")
 
+# Embedding backend: "torch" (default, existing indexes) or "onnx" (opt-in, see
+# scripts/export_onnx.py). Switching backend requires rebuilding the vector index.
+EMBED_BACKEND = os.environ.get("MEDIAKING_BACKEND", "torch").strip().lower()
+ONNX_DIR = Path(os.environ.get("MEDIAKING_ONNX_DIR", str(HOME / "models" / "onnx"))).expanduser()
+ONNX_VARIANT = os.environ.get("MEDIAKING_ONNX_VARIANT", "int8").strip().lower()
+
 IMAGE_EXT = {".jpg", ".jpeg", ".png", ".heic", ".heif", ".webp", ".bmp", ".tif", ".tiff"}
 VIDEO_EXT = {".mp4", ".mov", ".m4v", ".avi", ".mkv", ".3gp", ".webm"}
 
