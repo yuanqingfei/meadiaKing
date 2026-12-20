@@ -15,6 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
+from . import __version__
 from .report import thumb_jpeg
 from .service import MediaService, ServiceError
 
@@ -186,7 +187,7 @@ class MediaKingRequestHandler(BaseHTTPRequestHandler):
         elif path.startswith("/static/"):
             self._serve_static(unquote(path[len("/static/"):]))
         elif path == "/api/health":
-            self._send_json(200, {"ok": True, "app": "MediaKing"})
+            self._send_json(200, {"ok": True, "app": "MediaKing", "version": __version__})
         elif path == "/api/stats":
             self._send_json(200, service.stats())
         elif path == "/api/jobs/current":

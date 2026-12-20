@@ -525,6 +525,9 @@
 
   async function init() {
     bindEvents();
+    requestJson("/api/health").then((health) => {
+      if (health && health.version) $id("versionInfo").textContent = `MediaKing v${health.version}`;
+    }).catch(() => {});
     try {
       await refreshStats();
     } catch (err) {

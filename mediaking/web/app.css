@@ -579,6 +579,7 @@ button.chip:hover { border-color: rgba(245, 176, 65, 0.65); background: #222b3c;
 }
 
 .footer-path { opacity: 0.72; word-break: break-all; text-align: right; }
+.footer-version { color: #8f9bb0; white-space: nowrap; }
 
 .dialog {
   width: min(680px, calc(100vw - 28px));
