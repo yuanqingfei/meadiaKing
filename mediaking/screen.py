@@ -43,6 +43,12 @@ NEGATIVE_PROMPTS = [
 # Calibrated on the 177-photo real album described above (Chinese-CLIP ViT-B/16).
 MEAN_THRESHOLD = float(os.environ.get("MEDIAKING_SCREEN_MEAN", "0.012"))
 MAX_THRESHOLD = float(os.environ.get("MEDIAKING_SCREEN_MAX", "0.022"))
+# ONNX INT8 shifts the score distribution: the fp32 thresholds over-block ordinary
+# photos (2015 audit: 27 false positives / 605 files). These stricter thresholds reduced
+# that to 1 FP (2015) / 2 FP (2014 labelled set), at the cost of missing 16 screen photos
+# in the 2015 album. Kept as a separate calibration until more labelled data arrives.
+INT8_MEAN_THRESHOLD = float(os.environ.get("MEDIAKING_SCREEN_MEAN_INT8", "0.020"))
+INT8_MAX_THRESHOLD = float(os.environ.get("MEDIAKING_SCREEN_MAX_INT8", "0.026"))
 
 
 class ScreenDetector:
@@ -50,6 +56,10 @@ class ScreenDetector:
         # Keep the per-prompt text vectors instead of averaging: the prompt spread matters.
         self.pos = np.asarray(embedder.texts(POSITIVE_PROMPTS), dtype=np.float32)
         self.neg = np.asarray(embedder.texts(NEGATIVE_PROMPTS), dtype=np.float32)
+        if str(getattr(embedder, "variant", "")).lower() == "int8":
+            self.mean_threshold, self.max_threshold = INT8_MEAN_THRESHOLD, INT8_MAX_THRESHOLD
+        else:
+            self.mean_threshold, self.max_threshold = MEAN_THRESHOLD, MAX_THRESHOLD
 
     def evaluate(self, vectors) -> tuple[np.ndarray, np.ndarray]:
         """Return (mean_diff_scores, is_screen_mask) for normalized image vector(s)."""
@@ -62,4 +72,4 @@ class ScreenDetector:
         sn = v @ self.neg.T
         mean_diff = sp.mean(axis=1) - sn.mean(axis=1)
         max_diff = sp.max(axis=1) - sn.max(axis=1)
-        return mean_diff, (mean_diff >= MEAN_THRESHOLD) | (max_diff >= MAX_THRESHOLD)
+        return mean_diff, (mean_diff >= self.mean_threshold) | (max_diff >= self.max_threshold)

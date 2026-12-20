@@ -29,3 +29,20 @@ def test_screen_detector_handles_one_vector_and_empty():
     assert mask.tolist() == [True] and scores.shape == (1,)
     scores, mask = detector.evaluate(np.zeros((0, 2), dtype=np.float32))
     assert scores.size == 0 and mask.size == 0
+
+
+class _Int8PromptEmbedder(_PromptEmbedder):
+    variant = "int8"
+
+
+def test_int8_uses_stricter_thresholds():
+    base = ScreenDetector(_PromptEmbedder())
+    int8 = ScreenDetector(_Int8PromptEmbedder())
+    assert int8.mean_threshold > base.mean_threshold
+    assert int8.max_threshold > base.max_threshold
+    # Unit vector with a mean_diff of ~0.015: above the fp32 threshold, below the int8 one.
+    v = np.array([0.7128, 0.6978], dtype=np.float32)
+    _, base_mask = base.evaluate(v)
+    _, int8_mask = int8.evaluate(v)
+    assert base_mask.tolist() == [True]
+    assert int8_mask.tolist() == [False]
