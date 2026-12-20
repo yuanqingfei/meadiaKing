@@ -7,10 +7,10 @@ from mediaking import ocr
 from mediaking.db import DB
 
 
-def _add(db, name: str, is_screen: int):
+def _add(db, name: str, is_screen: int, taken_at: str = "2014-05-24T14:00:00"):
     db.upsert_media(
         dict(path=f"C:/photos/{name}", kind="photo", mtime=1.0, size=1,
-             taken_at="2014-05-24T14:00:00", time_source="exif", lat=None, lon=None,
+             taken_at=taken_at, time_source="exif", lat=None, lon=None,
              city=None, city_en=None, country=None, width=100, height=80,
              duration=None, camera=None, is_screen=is_screen,
              screen_score=0.04 if is_screen else -0.03),
@@ -72,3 +72,32 @@ def test_fuzzy_fallback_survives_one_missing_ocr_character(tmp_path):
     assert hits[0]["coverage"] >= 0.7
     assert ocr.search_ocr(db, "完全不存在的一段长句子") == []
     db.conn.close()
+
+
+def test_engine_ocr_search_uses_query_parser_filters_and_token_fallback(tmp_path):
+    db = DB(tmp_path / "index.db")
+    _add(db, "insurance.jpg", 1, "2014-06-09T15:50:06")
+    _add(db, "invoice2017.jpg", 1, "2017-02-18T08:53:16")
+    db.conn.execute(
+        "INSERT INTO ocr_text(media_id,text,line_count,mean_score) "
+        "SELECT id,?,2,0.95 FROM media WHERE path LIKE ?",
+        ("员工保险事项说明", "%insurance.jpg"),
+    )
+    db.conn.execute(
+        "INSERT INTO ocr_text(media_id,text,line_count,mean_score) "
+        "SELECT id,?,2,0.95 FROM media WHERE path LIKE ?",
+        ("发票号码 02699025", "%invoice2017.jpg"),
+    )
+    db.commit()
+    db.conn.close()
+    from mediaking.engine import MediaEngine
+
+    engine = MediaEngine(tmp_path / "index.db")
+    # “保险的文件”: semantic tokens 保险/文件, OCR only contains 保险 -> OR fallback.
+    hits = engine.search_text("保险的文件", top_k=5)
+    assert [h["name"] for h in hits] == ["insurance.jpg"]
+    # 时间限制沿用 AI 照片搜索的解析器，不会返回 2017 的发票。
+    hits = engine.search_text("2014年的发票", top_k=5)
+    assert hits == []
+    hits = engine.search_text("2017年的发票", top_k=5)
+    assert [h["name"] for h in hits] == ["invoice2017.jpg"]

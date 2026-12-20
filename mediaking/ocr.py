@@ -171,12 +171,41 @@ def _fuzzy_hits(db, terms: list[str], top_k: int) -> list[dict]:
     return hits[:top_k]
 
 
-def search_ocr(db, query: str, top_k: int = 20) -> list[dict]:
-    """Substring search over OCR text; multiple whitespace-separated terms are AND-ed."""
+_OCR_STOPWORDS = {"的", "了", "和", "与", "是", "在"}
+
+
+def split_terms(semantic: str) -> list[str]:
+    """Split parsed content into OCR lookup terms using jieba search-mode if available."""
+    semantic = (semantic or "").strip()
+    if not semantic:
+        return []
+    try:
+        import jieba
+
+        pieces = list(jieba.cut_for_search(semantic))
+    except Exception:
+        pieces = semantic.split()
+    out = []
+    for piece in pieces:
+        term = piece.strip()
+        if not term or term in _OCR_STOPWORDS or re.fullmatch(r"[\W_]+", term):
+            continue
+        if term not in out:
+            out.append(term)
+    return out
+
+
+def search_ocr(db, query: str, top_k: int = 20, require_all: bool = True) -> list[dict]:
+    """Substring search over OCR text.
+
+    Whitespace-separated terms are AND-ed by default. ``require_all=False`` is used by
+    the query-aware fallback: rank by the number of distinct terms matched, then count.
+    """
     terms = [t for t in (query or "").strip().split() if t]
     if not terms:
         return []
-    where = " AND ".join(["lower(o.text) LIKE ? ESCAPE '\\'"] * len(terms))
+    joiner = " AND " if require_all else " OR "
+    where = joiner.join(["lower(o.text) LIKE ? ESCAPE '\\'"] * len(terms))
     params = ["%" + _escape_like(t.lower()) + "%" for t in terms]
     rows = db.conn.execute(
         "SELECT m.id, m.path, m.taken_at, m.city, m.kind, o.text, o.mean_score, o.line_count "
@@ -189,7 +218,9 @@ def search_ocr(db, query: str, top_k: int = 20) -> list[dict]:
         text = row["text"]
         lower = text.lower()
         counts = [lower.count(t.lower()) for t in terms]
-        if any(c <= 0 for c in counts):
+        if require_all and any(c <= 0 for c in counts):
+            continue
+        if not any(c > 0 for c in counts):
             continue
         hits.append({
             "id": int(row["id"]), "name": Path(row["path"]).name, "kind": row["kind"],
@@ -198,6 +229,11 @@ def search_ocr(db, query: str, top_k: int = 20) -> list[dict]:
             "mean_score": round(float(row["mean_score"] or 0.0), 4),
             "line_count": int(row["line_count"] or 0),
             "match_type": "exact",
+            "terms_matched": sum(1 for c in counts if c > 0),
+            "terms_total": len(terms),
         })
-    hits.sort(key=lambda h: (-h["match_count"], -h["mean_score"], h["taken_at"] or ""))
-    return hits[:top_k] or _fuzzy_hits(db, terms, top_k)
+    hits.sort(key=lambda h: (-h["terms_matched"], -h["match_count"], -h["mean_score"],
+                             h["taken_at"] or ""))
+    if hits:
+        return hits[:top_k]
+    return _fuzzy_hits(db, terms, top_k) if require_all else []

@@ -112,13 +112,42 @@ class MediaEngine:
         finally:
             db.conn.close()
 
-    def search_text(self, query: str, top_k: int = 20) -> list[dict]:
-        """Search the local OCR text index of screen/document photos."""
-        from .ocr import search_ocr
+    def search_text(self, query: str, top_k: int = 20, now: datetime | None = None) -> list[dict]:
+        """Search OCR text with the same time/place/type parser as photo search.
+
+        The NLP query parser strips phrases like “三年前”“杭州的照片” and leaves the
+        content word(s). Exact OCR lookup is tried first; if it has no hit, jieba
+        search-mode terms are OR-ed and ranked by the number of distinct terms matched.
+        """
+        from .geo import Gazetteer
+        from .ocr import search_ocr, split_terms
+        from .query import parse_query
 
         db = DB(self.db_path)
         try:
-            return search_ocr(db, query, top_k=top_k)
+            media = db.all_media()
+            years = [m["taken_at"].year for m in media if m["taken_at"]]
+            q = parse_query(
+                query, Gazetteer(config.DATA_DIR), now=now,
+                known_points=list({(round(m["lat"], 2), round(m["lon"], 2))
+                                   for m in media if m["lat"] is not None}),
+                year_span=(min(years), max(years) + 1) if years else None,
+                known_countries={m["country"] for m in media if m.get("country")},
+            )
+            semantic = q.semantic.strip()
+            if not semantic:
+                return []
+            pool = 5000
+            hits = search_ocr(db, semantic, top_k=pool)
+            if not hits:
+                terms = split_terms(semantic)
+                if len(terms) > 1:
+                    hits = search_ocr(db, " ".join(terms), top_k=pool, require_all=False)
+            has_filter = bool(q.ranges or q.months or q.hours or q.weekdays or q.places or q.kind)
+            if has_filter and hits:
+                by_id = {int(m["id"]): m for m in media}
+                hits = [h for h in hits if h["id"] in by_id and q.match(by_id[h["id"]])]
+            return hits[:top_k]
         finally:
             db.conn.close()
 

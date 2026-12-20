@@ -102,10 +102,9 @@ def cmd_memories(args):
 
 
 def cmd_search_text(args):
-    from .ocr import search_ocr
+    from .engine import MediaEngine
 
-    db = _db(args)
-    hits = search_ocr(db, args.query, top_k=args.top)
+    hits = MediaEngine(Path(args.db).expanduser()).search_text(args.query, top_k=args.top)
     if not hits:
         print("没有找到图片文字匹配（OCR 是否已建立？运行一次 index 即可补上）")
     for h in hits:
