@@ -1,0 +1,554 @@
+/* MediaKing local Web UI. No frameworks, no external requests: everything is served from 127.0.0.1. */
+(() => {
+  "use strict";
+
+  const $id = (id) => document.getElementById(id);
+  const ACTIVE_STATES = new Set(["queued", "running"]);
+
+  const state = {
+    stats: null,
+    searched: false,
+    busy: false,
+    job: null,
+    jobId: null,
+    jobTimer: null,
+    toastTimer: null,
+  };
+
+  // ---------------------------------------------------------------- utilities
+  const pad2 = (n) => String(n).padStart(2, "0");
+
+  function toDate(iso) {
+    if (!iso) return null;
+    const d = new Date(iso);
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
+
+  function fmtDateTime(iso) {
+    const d = toDate(iso);
+    if (!d) return "时间未知";
+    return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  }
+
+  function fmtMonthRange(range) {
+    if (!range || !range.min || !range.max) return "—";
+    const a = toDate(range.min);
+    const b = toDate(range.max);
+    if (!a || !b) return "—";
+    return `${a.getFullYear()}.${pad2(a.getMonth() + 1)} – ${b.getFullYear()}.${pad2(b.getMonth() + 1)}`;
+  }
+
+  function fmtClock(iso) {
+    const d = toDate(iso);
+    if (!d) return "";
+    return `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+  }
+
+  function shortModel(name) {
+    if (!name) return "—";
+    return String(name).split("/").pop();
+  }
+
+  function showToast(message, isError = false) {
+    const el = $id("toast");
+    el.textContent = message;
+    el.classList.toggle("error", Boolean(isError));
+    el.hidden = false;
+    if (state.toastTimer) clearTimeout(state.toastTimer);
+    state.toastTimer = setTimeout(() => { el.hidden = true; }, isError ? 6000 : 3800);
+  }
+
+  async function requestJson(path, options = {}) {
+    let res;
+    try {
+      res = await fetch(path, options);
+    } catch (_err) {
+      throw new Error("无法连接本机 MediaKing 服务，请确认应用仍在运行。");
+    }
+    let data = null;
+    const text = await res.text();
+    if (text) {
+      try { data = JSON.parse(text); } catch (_err) { data = null; }
+    }
+    if (!res.ok) {
+      const message = (data && data.error && data.error.message) || `请求失败（HTTP ${res.status}）`;
+      const err = new Error(message);
+      err.status = res.status;
+      err.code = data && data.error ? data.error.code : null;
+      throw err;
+    }
+    if (data === null) throw new Error("本机服务返回了无法解析的数据。");
+    return data;
+  }
+
+  function postJson(path, body) {
+    return requestJson(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  }
+
+  // ---------------------------------------------------------------- stats / layout
+  function renderStats(stats) {
+    state.stats = stats;
+    const has = stats.total > 0;
+    $id("statPhotos").textContent = has ? String(stats.photos) : "0";
+    $id("statVideos").textContent = has ? String(stats.videos) : "0";
+    $id("statRange").textContent = stats.range ? fmtMonthRange(stats.range) : "—";
+    $id("statGeo").textContent = has ? `${stats.geotagged} / ${stats.total}` : "—";
+    $id("statModel").textContent = stats.model ? shortModel(stats.model) : "—";
+    $id("statModel").title = stats.model || "";
+    $id("dbInfo").textContent = stats.db_path || "—";
+    $id("dbInfoFooter").textContent = stats.db_path ? `索引：${stats.db_path}` : "";
+
+    const capability = $id("videoCapability");
+    const caps = stats.capabilities || null;
+    if (caps && caps.video_ready) {
+      capability.hidden = false;
+      capability.classList.remove("warn");
+      capability.textContent = caps.ffprobe
+        ? "视频支持已就绪：ffmpeg + ffprobe。"
+        : "视频支持已就绪：使用 ffmpeg（没有 ffprobe，拍摄时间/位置会从 ffmpeg 元数据回退解析）。";
+    } else if (caps) {
+      capability.hidden = false;
+      capability.classList.add("warn");
+      capability.textContent = "未检测到 ffmpeg：索引会跳过视频。请安装 FFmpeg，或在项目环境中安装 imageio-ffmpeg 后重启应用。";
+    } else {
+      capability.hidden = true;
+    }
+  }
+
+  function populateFolderField(stats, force = false) {
+    const field = $id("folderInput");
+    if (!force && document.activeElement === field) return;
+    const folders = stats && Array.isArray(stats.folders) ? stats.folders : [];
+    if (folders.length) {
+      if (force || !field.value.trim()) field.value = folders.join("\n");
+    } else if (!field.value.trim()) {
+      try { field.value = localStorage.getItem("mediaking.lastFolders") || ""; } catch (_err) { /* ignore */ }
+    }
+  }
+
+  function applyLibraryState() {
+    const has = state.stats && state.stats.total > 0;
+    $id("searchCard").hidden = !has;
+    $id("emptyState").hidden = has;
+    if (!has) {
+      $id("welcome").hidden = true;
+      $id("resultSection").hidden = true;
+      return;
+    }
+    if (!state.searched) $id("welcome").hidden = false;
+  }
+
+  async function refreshStats() {
+    const stats = await requestJson("/api/stats");
+    renderStats(stats);
+    populateFolderField(stats, false);
+    applyLibraryState();
+    return stats;
+  }
+
+  // ---------------------------------------------------------------- search
+  function buildCard(hit) {
+    const card = document.createElement("article");
+    card.className = "card";
+
+    const link = document.createElement("a");
+    link.className = "card-media";
+    link.href = `/api/media/${hit.id}`;
+    link.target = "_blank";
+    link.rel = "noopener";
+    link.title = "打开原图 / 原视频";
+    link.setAttribute("aria-label", `打开 ${hit.name}`);
+
+    const img = document.createElement("img");
+    img.loading = "lazy";
+    img.decoding = "async";
+    img.alt = "";
+    img.width = 480;
+    img.height = 360;
+    let thumb = `/api/thumb/${hit.id}?size=480`;
+    if (hit.kind === "video" && hit.best_t !== null && hit.best_t !== undefined) {
+      thumb += `&t=${encodeURIComponent(hit.best_t)}`;
+    }
+    img.src = thumb;
+    img.addEventListener("error", () => { img.style.opacity = "0.18"; }, { once: true });
+    link.appendChild(img);
+
+    if (hit.kind === "video") {
+      const badge = document.createElement("span");
+      badge.className = "kind-badge";
+      badge.textContent = (hit.best_t !== null && hit.best_t !== undefined)
+        ? `视频 · ${Math.round(hit.best_t)}s`
+        : "视频";
+      link.appendChild(badge);
+    }
+    if (hit.score !== null && hit.score !== undefined) {
+      const score = document.createElement("span");
+      score.className = "score-badge";
+      score.textContent = Number(hit.score).toFixed(3);
+      score.title = "CLIP 图文相似度，仅在同一次查询的候选之间相对比较";
+      link.appendChild(score);
+    }
+    card.appendChild(link);
+
+    const body = document.createElement("div");
+    body.className = "card-body";
+
+    const name = document.createElement("div");
+    name.className = "card-name";
+    name.textContent = hit.name;
+    name.title = hit.name;
+    body.appendChild(name);
+
+    const meta = document.createElement("div");
+    meta.className = "card-meta";
+    const when = document.createElement("span");
+    when.textContent = fmtDateTime(hit.taken_at);
+    const where = document.createElement("span");
+    where.textContent = hit.city || "无定位";
+    meta.appendChild(when);
+    meta.appendChild(where);
+    body.appendChild(meta);
+
+    card.appendChild(body);
+    return card;
+  }
+
+  function renderResults(data) {
+    state.searched = true;
+    $id("welcome").hidden = true;
+    $id("resultSection").hidden = false;
+
+    $id("resultMeta").textContent = data.count === 0
+      ? "0 条结果"
+      : `${data.count} 条结果 · 按图文相似度从高到低排序`;
+
+    const chips = $id("parseChips");
+    chips.replaceChildren();
+    const explain = data.explain && data.explain.length ? data.explain : ["无过滤条件"];
+    for (const line of explain) {
+      const chip = document.createElement("span");
+      chip.className = "chip";
+      chip.textContent = line;
+      chips.appendChild(chip);
+    }
+
+    const warning = $id("confidenceWarning");
+    const confidence = data.confidence;
+    if (confidence && confidence.level === "low") {
+      $id("confidenceText").textContent = confidence.message ||
+        "没有找到足够确定的结果，下面的结果可能不相关。";
+      warning.hidden = false;
+    } else {
+      warning.hidden = true;
+    }
+
+    $id("noResults").hidden = data.count !== 0;
+    const grid = $id("results");
+    grid.replaceChildren();
+    const frag = document.createDocumentFragment();
+    for (const hit of data.hits) frag.appendChild(buildCard(hit));
+    grid.appendChild(frag);
+  }
+
+  async function runSearch(rawQuery) {
+    const query = String(rawQuery || "").trim();
+    if (!query) {
+      $id("query").focus();
+      return;
+    }
+    if (!state.stats || state.stats.total === 0) {
+      openIndexDialog();
+      showToast("先添加照片文件夹并建立索引。");
+      return;
+    }
+    if (state.busy) return;
+
+    state.busy = true;
+    if (state.stats.total > 0) $id("welcome").hidden = true;
+    const button = $id("searchBtn");
+    const oldLabel = button.textContent;
+    button.disabled = true;
+    button.textContent = "搜索中…";
+    try {
+      const topK = Number($id("topK").value) || 20;
+      const data = await postJson("/api/search", { query, top_k: topK });
+      renderResults(data);
+      const url = new URL(location.href);
+      url.searchParams.set("q", query);
+      history.replaceState(null, "", url);
+    } catch (err) {
+      showToast(err.message || String(err), true);
+      if (!state.searched) applyLibraryState();
+    } finally {
+      state.busy = false;
+      button.disabled = false;
+      button.textContent = oldLabel;
+    }
+  }
+
+  // ---------------------------------------------------------------- index dialog / jobs
+  function isActive(job) {
+    return Boolean(job) && ACTIVE_STATES.has(job.state);
+  }
+
+  function openIndexDialog() {
+    populateFolderField(state.stats, false);
+    const dialog = $id("indexDialog");
+    if (!dialog.open) dialog.showModal();
+  }
+
+  function statsLine(stats) {
+    const parts = [];
+    const photos = stats.photos || 0;
+    const videos = stats.videos || 0;
+    if (photos || videos) {
+      parts.push(`照片 ${photos} 张`);
+      parts.push(`视频 ${videos} 段`);
+      if (stats.skipped) parts.push(`跳过 ${stats.skipped} 个`);
+      if (stats.removed) parts.push(`清理 ${stats.removed} 条已删除记录`);
+      return `本次处理：${parts.join("，")}`;
+    }
+    if (stats.scanned !== undefined) {
+      return `扫描 ${stats.scanned} 个文件，没有新增或变更。`;
+    }
+    return "";
+  }
+
+  function summaryDone(stats) {
+    const t = stats && stats.totals ? stats.totals : null;
+    if (!t) return "索引完成。";
+    if (!t.photos && !t.videos) {
+      return `扫描 ${t.scanned || 0} 个文件，没有新增或变更（已是最新）。`;
+    }
+    let text = `完成：新增/更新照片 ${t.photos || 0} 张、视频 ${t.videos || 0} 段`;
+    if (t.skipped) text += `，跳过 ${t.skipped} 个`;
+    if (t.removed) text += `，清理 ${t.removed} 条已删除记录`;
+    return `${text}。`;
+  }
+
+  function renderJob(job) {
+    if (!job) {
+      $id("jobPanel").hidden = true;
+      return;
+    }
+    const panel = $id("jobPanel");
+    panel.hidden = false;
+    const active = isActive(job);
+    const p = job.progress || {};
+    $id("startIndexBtn").disabled = active;
+    $id("folderInput").disabled = active;
+    $id("openIndexBtn").textContent = active ? "索引进行中…" : "相册与索引";
+
+    let label = "";
+    let detail = "";
+    let pct = null;
+
+    if (job.state === "queued") {
+      label = "排队中…";
+      detail = "准备开始索引…";
+    } else if (job.state === "running") {
+      label = "索引进行中…";
+      switch (p.stage) {
+        case "folder":
+          detail = `准备处理：${p.folder || ""}`;
+          break;
+        case "scan":
+          detail = `已扫描 ${p.scanned ?? 0} 个文件，待处理 ${p.pending ?? 0} 个`;
+          if (p.removed) detail += `，清理 ${p.removed} 条已删除记录`;
+          detail += (p.pending === 0)
+            ? "。没有新增或变更。"
+            : "，正在加载模型并提取向量…";
+          break;
+        case "photos":
+          pct = p.total ? (Number(p.done) / Number(p.total)) * 100 : null;
+          detail = `正在处理照片 ${p.done ?? 0} / ${p.total ?? 0}`;
+          break;
+        case "videos":
+          pct = p.total ? (Number(p.done) / Number(p.total)) * 100 : null;
+          detail = `正在处理视频 ${p.done ?? 0} / ${p.total ?? 0}`;
+          break;
+        case "folder_done":
+          detail = `${p.folder || ""} — ${statsLine(p.stats || {})}`;
+          break;
+        default:
+          detail = "正在处理…";
+      }
+    } else if (job.state === "done") {
+      label = "索引完成";
+      pct = 100;
+      detail = summaryDone(job.stats);
+    } else if (job.state === "error") {
+      label = "索引失败";
+      detail = job.error || "未知错误";
+    }
+
+    $id("jobState").textContent = label;
+    $id("jobDetail").textContent = detail;
+    const progress = $id("jobProgress");
+    if (pct === null) {
+      progress.removeAttribute("value");
+    } else {
+      progress.value = Math.max(0, Math.min(100, pct));
+    }
+    $id("jobTime").textContent = active
+      ? (job.started_at ? `开始于 ${fmtClock(job.started_at)}` : "")
+      : (job.finished_at ? `完成于 ${fmtClock(job.finished_at)}` : "");
+  }
+
+  function schedulePoll(jobId) {
+    if (state.jobTimer) clearTimeout(state.jobTimer);
+    state.jobTimer = setTimeout(async () => {
+      try {
+        const data = await requestJson(`/api/jobs/${encodeURIComponent(jobId)}`);
+        const job = data.job;
+        state.job = job;
+        renderJob(job);
+        if (isActive(job)) {
+          schedulePoll(jobId);
+        } else {
+          state.jobId = null;
+          await afterJob(job);
+        }
+      } catch (err) {
+        state.jobId = null;
+        showToast(err.message || String(err), true);
+      }
+    }, 450);
+  }
+
+  async function afterJob(job) {
+    if (job.state === "done") {
+      showToast(summaryDone(job.stats));
+    } else if (job.state === "error") {
+      showToast(`索引失败：${job.error || "未知错误"}`, true);
+    }
+    try {
+      const stats = await refreshStats();
+      populateFolderField(stats, true);
+    } catch (err) {
+      showToast(err.message || String(err), true);
+    }
+    renderJob(job);
+  }
+
+  async function startIndex() {
+    const field = $id("folderInput");
+    const folders = field.value
+      .split(/\r?\n/)
+      .map((line) => line.trim().replace(/^"|"$/g, ""))
+      .filter(Boolean);
+    if (!folders.length) {
+      showToast("请填写至少一个本机照片文件夹的完整路径。", true);
+      field.focus();
+      return;
+    }
+
+    $id("startIndexBtn").disabled = true;
+    try {
+      const data = await postJson("/api/index", { folders });
+      try { localStorage.setItem("mediaking.lastFolders", folders.join("\n")); } catch (_err) { /* ignore */ }
+      state.job = data.job;
+      state.jobId = data.job.id;
+      renderJob(data.job);
+      schedulePoll(data.job.id);
+    } catch (err) {
+      $id("startIndexBtn").disabled = false;
+      showToast(err.message || String(err), true);
+      if (err.code === "index_busy") {
+        try {
+          const cur = await requestJson("/api/jobs/current");
+          if (cur.job) {
+            state.job = cur.job;
+            state.jobId = cur.job.id;
+            renderJob(cur.job);
+            if (isActive(cur.job)) schedulePoll(cur.job.id);
+          }
+        } catch (_err) { /* ignore */ }
+      } else {
+        $id("jobPanel").hidden = false;
+        $id("jobState").textContent = "无法开始索引";
+        $id("jobDetail").textContent = err.message || String(err);
+        $id("jobProgress").removeAttribute("value");
+      }
+    }
+  }
+
+  async function quitApp() {
+    const note = state.job && ACTIVE_STATES.has(state.job.state)
+      ? "退出 MediaKing？正在进行的索引会被中断，未完成的部分下次会重新处理。"
+      : "退出 MediaKing？";
+    if (!window.confirm(note)) return;
+    try {
+      await postJson("/api/shutdown", { confirm: true });
+      $id("exitScreen").hidden = false;
+    } catch (err) {
+      showToast(err.message || String(err), true);
+    }
+  }
+
+  // ---------------------------------------------------------------- events / startup
+  function bindEvents() {
+    $id("searchForm").addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      runSearch($id("query").value);
+    });
+
+    document.querySelectorAll("[data-query]").forEach((button) => {
+      button.addEventListener("click", () => {
+        const q = button.getAttribute("data-query") || "";
+        $id("query").value = q;
+        runSearch(q);
+      });
+    });
+
+    $id("topK").addEventListener("change", () => {
+      if (state.searched && $id("query").value.trim() && !state.busy) {
+        runSearch($id("query").value);
+      }
+    });
+
+    $id("openIndexBtn").addEventListener("click", openIndexDialog);
+    $id("emptyIndexBtn").addEventListener("click", openIndexDialog);
+    $id("closeIndexBtn").addEventListener("click", () => $id("indexDialog").close());
+    $id("startIndexBtn").addEventListener("click", startIndex);
+    $id("quitBtn").addEventListener("click", quitApp);
+
+    const dialog = $id("indexDialog");
+    dialog.addEventListener("click", (ev) => {
+      if (ev.target === dialog) dialog.close();
+    });
+  }
+
+  async function init() {
+    bindEvents();
+    try {
+      await refreshStats();
+    } catch (err) {
+      showToast(err.message || String(err), true);
+    }
+
+    const query = new URLSearchParams(location.search).get("q");
+    if (query && state.stats && state.stats.total > 0) {
+      $id("query").value = query;
+      runSearch(query);
+    }
+
+    try {
+      const data = await requestJson("/api/jobs/current");
+      const job = data.job;
+      if (isActive(job)) {
+        state.job = job;
+        state.jobId = job.id;
+        renderJob(job);
+        openIndexDialog();
+        schedulePoll(job.id);
+      }
+    } catch (_err) { /* no job yet / server just started */ }
+  }
+
+  init();
+})();

@@ -1,0 +1,191 @@
+"""Engine layer: local indexing + search orchestration.
+
+This is the only module that knows how to combine the database, the indexer and the
+in-memory search library. It is transport-agnostic: the CLI, the JSON service and the
+local HTTP server all sit on top of it. No network or UI concerns belong here.
+"""
+from __future__ import annotations
+
+import json
+import threading
+from collections.abc import Callable, Iterable
+from datetime import datetime
+from pathlib import Path
+
+from . import config
+from .db import DB
+from .indexer import index_folder
+from .metadata import video_capabilities
+from .search import Hit, Library
+
+_STAT_KEYS = ("scanned", "new_or_changed", "photos", "videos", "skipped", "removed")
+
+
+class MediaEngine:
+    """Local media engine with a cached in-memory search library.
+
+    The engine may live for a long time (server process). ``Library`` is loaded lazily
+    and dropped after every successful (or partial) index run, so the next search sees
+    the new index.
+    """
+
+    def __init__(self, db_path: str | Path | None = None):
+        self.db_path = Path(db_path if db_path is not None else config.DEFAULT_DB).expanduser()
+        self._lib_lock = threading.RLock()
+        self._index_lock = threading.Lock()
+        self._library: Library | None = None
+
+    # ------------------------------------------------------------------ library
+    def _library_locked(self) -> Library:
+        if self._library is None:
+            self._library = Library(DB(self.db_path))
+        return self._library
+
+    def library(self) -> Library:
+        """The cached in-memory search view (blocking on a concurrent invalidate)."""
+        with self._lib_lock:
+            return self._library_locked()
+
+    def invalidate(self):
+        with self._lib_lock:
+            if self._library is not None:
+                try:
+                    self._library.db.conn.close()
+                except Exception:
+                    pass
+                self._library = None
+
+    # ------------------------------------------------------------------ read API
+    def search(self, text: str, top_k: int = 20, min_score: float | None = None,
+               now: datetime | None = None) -> tuple[object, list[Hit]]:
+        """Parse + filter + rank. Returns the same ``(Query, hits)`` contract as Library.search."""
+        with self._lib_lock:
+            lib = self._library_locked()
+            return lib.search(text, top_k=top_k, min_score=min_score, now=now)
+
+    def stats(self) -> dict:
+        """JSON-safe description of the local index (also works for an empty/missing DB)."""
+        db = DB(self.db_path)
+        try:
+            conn = db.conn
+            kinds = {r["kind"]: r["n"] for r in conn.execute(
+                "SELECT kind, COUNT(*) AS n FROM media GROUP BY kind")}
+            total = sum(kinds.values())
+            geo = conn.execute("SELECT COUNT(*) FROM media WHERE lat IS NOT NULL").fetchone()[0]
+            vectors = conn.execute("SELECT COUNT(*) FROM vectors").fetchone()[0]
+            lo, hi = conn.execute("SELECT MIN(taken_at), MAX(taken_at) FROM media").fetchone()
+            cities = [{"name": r["city"], "count": r["n"]} for r in conn.execute(
+                "SELECT city, COUNT(*) AS n FROM media WHERE city IS NOT NULL "
+                "GROUP BY city ORDER BY n DESC LIMIT 20")]
+            last_indexed = conn.execute("SELECT MAX(indexed_at) FROM media").fetchone()[0]
+            try:
+                folders = json.loads(db.get_kv("indexed_folders") or "[]")
+            except (TypeError, ValueError):
+                folders = []
+            return {
+                "db_path": str(self.db_path),
+                "db_bytes": self.db_path.stat().st_size if self.db_path.exists() else 0,
+                "model": db.get_kv("model"),
+                "total": total,
+                "photos": kinds.get("photo", 0),
+                "videos": kinds.get("video", 0),
+                "geotagged": geo,
+                "vectors": vectors,
+                "range": {"min": lo, "max": hi} if lo else None,
+                "cities": cities,
+                "last_indexed": last_indexed,
+                "folders": folders if isinstance(folders, list) else [],
+                "capabilities": video_capabilities(),
+            }
+        finally:
+            db.conn.close()
+
+    def media_record(self, media_id: int) -> dict | None:
+        """Raw media row for thumbnail/original delivery; ``None`` when absent."""
+        db = DB(self.db_path)
+        try:
+            row = db.conn.execute("SELECT * FROM media WHERE id=?", (int(media_id),)).fetchone()
+            return dict(row) if row is not None else None
+        finally:
+            db.conn.close()
+
+    def memories(self, gap_hours: float = 4.0):
+        """Return the existing Memories helper bound to the (cached) library.
+
+        Kept out of the first Web UI slice; available for the next phase (events/recap).
+        """
+        from .memories import Memories
+
+        return Memories(self.library(), gap_hours=gap_hours)
+
+    # ------------------------------------------------------------------ write API
+    def index(self, folders: Iterable[str | Path], *, model_name: str | None = None,
+              batch_size: int = 16, progress: Callable[[dict], None] | None = None) -> dict:
+        """Run a full/incremental index over one or more folders.
+
+        Returns ``{"folders": {resolved_path: stats}, "totals": {...}}``.
+        ``progress`` receives JSON-safe event dicts; exceptions from it are swallowed.
+        """
+        roots: list[Path] = []
+        for raw in ([folders] if isinstance(folders, (str, Path)) else folders):
+            p = Path(raw).expanduser()
+            if not p.exists():
+                raise FileNotFoundError(f"文件夹不存在: {p}")
+            if not p.is_dir():
+                raise NotADirectoryError(f"不是文件夹: {p}")
+            roots.append(p.resolve())
+        if not roots:
+            raise ValueError("至少需要一个照片文件夹")
+
+        def emit(event: dict):
+            if progress is not None:
+                try:
+                    progress(event)
+                except Exception:
+                    pass
+
+        per_folder: dict[str, dict] = {}
+        with self._index_lock:
+            try:
+                for root in roots:
+                    db = DB(self.db_path)
+                    try:
+                        stored = db.get_kv("model")
+                        if stored and model_name and stored != model_name:
+                            raise ValueError(f"索引使用的模型是 {stored}，与请求的 {model_name} 不一致")
+                        model = model_name or stored or config.MODEL_NAME
+
+                        def on_event(event: dict, _root=str(root)):
+                            payload = dict(event)
+                            payload.setdefault("folder", _root)
+                            emit(payload)
+
+                        emit({"stage": "folder", "folder": str(root)})
+                        stats = index_folder(root, db, model_name=model, batch_size=batch_size,
+                                             progress=on_event)
+                        stats = dict(stats)
+                    finally:
+                        db.conn.close()
+                    per_folder[str(root)] = stats
+                    emit({"stage": "folder_done", "folder": str(root), "stats": stats})
+            finally:
+                # Even a failed/partial run may have changed the DB; drop the cached vectors.
+                self.invalidate()
+        totals = {k: sum(s.get(k, 0) for s in per_folder.values()) for k in _STAT_KEYS}
+        # Remember successful folders so the UI can offer a one-click incremental update later.
+        if per_folder:
+            db = DB(self.db_path)
+            try:
+                try:
+                    known = json.loads(db.get_kv("indexed_folders") or "[]")
+                except (TypeError, ValueError):
+                    known = []
+                if not isinstance(known, list):
+                    known = []
+                for folder in per_folder:
+                    if folder not in known:
+                        known.append(folder)
+                db.set_kv("indexed_folders", json.dumps(known, ensure_ascii=False))
+            finally:
+                db.conn.close()
+        return {"folders": per_folder, "totals": totals}

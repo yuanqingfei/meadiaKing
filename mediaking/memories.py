@@ -39,6 +39,11 @@ QUALITY_POS = ["一张构图优美的高清照片", "专业摄影作品"]
 QUALITY_NEG = ["一张模糊的低质量照片", "截图或文件照片"]
 
 
+def _cn_date(d: datetime, with_year: bool = True) -> str:
+    """Format a date without the non-portable strftime %-m/%-d directives (Windows)."""
+    return f"{d.year}年{d.month}月{d.day}日" if with_year else f"{d.month}月{d.day}日"
+
+
 @dataclass
 class Event:
     items: list[dict]
@@ -54,7 +59,7 @@ class Event:
     @property
     def title(self) -> str:
         where = self.city or "未知地点"
-        return f"{self.start:%Y年%-m月%-d日} · {where} · {self.label}"
+        return f"{_cn_date(self.start)} · {where} · {self.label}"
 
 
 @dataclass
@@ -74,9 +79,9 @@ class Trip:
     def title(self) -> str:
         name = "、".join(self.cities[:3])
         if self.start.date() == self.end.date():
-            span = f"{self.start:%Y年%-m月%-d日}"
+            span = _cn_date(self.start)
         else:
-            span = f"{self.start:%Y年%-m月%-d日}–{self.end:%-m月%-d日}"
+            span = f"{_cn_date(self.start)}–{_cn_date(self.end, with_year=False)}"
         return f"{name}之旅 · {span}"
 
     @property

@@ -68,9 +68,30 @@ class Library:
         scores = self.media_scores(qvec, {m["id"] for m in cands})
         hits = [Hit(self.by_id[mid], sc, t) for mid, (sc, t) in scores.items()]
         hits.sort(key=lambda h: h.score, reverse=True)
-        if hits:
-            # Adaptive cut-off: CLIP scores are only meaningful relative to each other, so drop
-            # results far below the best match (unless the user asked for a fixed threshold).
-            floor = min_score if min_score is not None else hits[0].score - 0.06
-            hits = [h for h in hits if h.score >= floor] or hits[:1]
+        if hits and min_score is not None:
+            # An explicit absolute threshold is respected, but the default is "return the full
+            # ranking". The old automatic `top1 - 0.06` cut-off silently hid relevant photos
+            # (e.g. 10 relevant restaurant photos were cut down to 5 on the real album).
+            hits = [h for h in hits if h.score >= min_score]
         return q, hits[:top_k]
+
+
+def search_confidence(q: Query, hits: list[Hit]) -> dict | None:
+    """Human-readable confidence for a semantic query (never used to hide hits).
+
+    CLIP cosine scores are only loosely calibrated: absolute top-1 scores for positive and
+    absent topics overlap, so this is a *warning* signal, not a reliable "no answer" oracle.
+    Queries without a semantic component (pure time/kind filters) return ``None``.
+    """
+    if not q.semantic:
+        return None
+    threshold = config.LOW_CONFIDENCE_SCORE
+    if not hits:
+        return {"level": "none", "top_score": None, "threshold": threshold,
+                "message": "没有找到匹配的照片或视频"}
+    top = float(hits[0].score) if hits[0].score is not None else None
+    if top is not None and top < threshold:
+        return {"level": "low", "top_score": round(top, 4), "threshold": threshold,
+                "message": "没有找到足够确定的结果，下面这些可能不相关；可以换个说法或减少条件再试。"}
+    return {"level": "ok", "top_score": round(top, 4) if top is not None else None,
+            "threshold": threshold, "message": ""}

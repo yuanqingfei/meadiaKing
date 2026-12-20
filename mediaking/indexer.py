@@ -5,6 +5,7 @@ import os
 import subprocess
 import tempfile
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 from . import config
@@ -12,7 +13,8 @@ from .db import DB
 from .embed import get_embedder
 from .geo import Gazetteer
 from .metadata import (
-    MediaMeta, file_mtime_dt, have_ffmpeg, load_image, read_image_meta, read_video_meta,
+    MediaMeta, file_mtime_dt, find_ffmpeg, have_ffmpeg, load_image, read_image_meta,
+    read_video_meta,
 )
 
 
@@ -47,17 +49,20 @@ def _record(path: Path, kind: str, meta: MediaMeta, gaz: Gazetteer) -> dict:
 
 def extract_frames(path: Path, duration: float | None):
     """Sample frames from a video with ffmpeg. Returns [(t_seconds, PIL.Image)]."""
+    ffmpeg = find_ffmpeg()
+    if ffmpeg is None:
+        raise RuntimeError("未找到 ffmpeg，无法抽取视频帧")
     interval = config.VIDEO_MIN_INTERVAL
     if duration:
         interval = max(interval, duration / config.VIDEO_MAX_FRAMES)
     frames = []
     with tempfile.TemporaryDirectory() as td:
-        cmd = ["ffmpeg", "-v", "error", "-i", str(path), "-vf", f"fps=1/{interval:.3f},scale=448:-2",
+        cmd = [ffmpeg, "-v", "error", "-i", str(path), "-vf", f"fps=1/{interval:.3f},scale=448:-2",
                "-frames:v", str(config.VIDEO_MAX_FRAMES), f"{td}/f_%04d.jpg"]
         subprocess.run(cmd, check=False)
         files = sorted(Path(td).glob("f_*.jpg"))
         if not files:  # very short clip: grab the first frame
-            subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-frames:v", "1", f"{td}/f_0001.jpg"], check=False)
+            subprocess.run([ffmpeg, "-v", "error", "-i", str(path), "-frames:v", "1", f"{td}/f_0001.jpg"], check=False)
             files = sorted(Path(td).glob("f_*.jpg"))
         for i, f in enumerate(files):
             frames.append((i * interval, load_image(f)))
@@ -65,11 +70,24 @@ def extract_frames(path: Path, duration: float | None):
 
 
 def index_folder(root: Path, db: DB, model_name: str = config.MODEL_NAME, batch_size: int = 16,
-                 prune: bool = True) -> dict:
+                 prune: bool = True, progress: Callable[[dict], None] | None = None) -> dict:
+    """Index a folder incrementally.
+
+    ``progress`` is an optional UI-facing hook. It receives small JSON-safe event dicts
+    (``scan`` / ``photos`` / ``videos``) and is never allowed to break an index run.
+    """
     root = Path(root).expanduser()
     stored_model = db.get_kv("model")
     if stored_model and stored_model != model_name:
         raise SystemExit(f"Index was built with {stored_model}; use the same model or a new --db.")
+
+    def emit(event: dict):
+        if progress is not None:
+            try:
+                progress(event)
+            except Exception:
+                pass
+
     gaz = Gazetteer(config.DATA_DIR)
     existing = db.existing()
     seen: set[str] = set()
@@ -86,11 +104,21 @@ def index_folder(root: Path, db: DB, model_name: str = config.MODEL_NAME, batch_
     stats = {"scanned": len(seen), "new_or_changed": len(todo), "photos": 0, "videos": 0,
              "skipped": 0, "removed": 0}
     if prune:
-        root_s = str(root.resolve())
-        gone = [p for p in existing if p.startswith(root_s) and p not in seen]
+        root_resolved = root.resolve()
+        gone = []
+        for p in existing:
+            if p in seen:
+                continue
+            try:
+                # Path-aware check: C:\Photos must NOT swallow C:\Photos2.
+                if Path(p).resolve().is_relative_to(root_resolved):
+                    gone.append(p)
+            except (OSError, ValueError):
+                continue
         if gone:
             db.delete_paths(gone)
             stats["removed"] = len(gone)
+    emit({"stage": "scan", "scanned": len(seen), "pending": len(todo), "removed": stats["removed"]})
     if not todo:
         db.commit()
         return stats
@@ -102,6 +130,8 @@ def index_folder(root: Path, db: DB, model_name: str = config.MODEL_NAME, batch_
 
     photos = [p for p, k in todo if k == "photo"]
     videos = [p for p, k in todo if k == "video"]
+    if videos and not ffmpeg_ok:
+        print("  ! 未找到 ffmpeg：视频会被跳过。请安装 FFmpeg，或安装 imageio-ffmpeg 后重试。", flush=True)
 
     for i in range(0, len(photos), batch_size):
         batch = photos[i:i + batch_size]
@@ -122,10 +152,11 @@ def index_folder(root: Path, db: DB, model_name: str = config.MODEL_NAME, batch_
             stats["photos"] += len(imgs)
         done = min(i + batch_size, len(photos))
         print(f"  photos {done}/{len(photos)}  ({time.time() - t0:.0f}s)", flush=True)
+        emit({"stage": "photos", "done": done, "total": len(photos)})
 
     for j, p in enumerate(videos, 1):
         if not ffmpeg_ok:
-            print("  ! ffmpeg not found, skipping videos")
+            print("  ! 未找到 ffmpeg，跳过视频（照片不受影响；安装 ffmpeg 后再次索引即可补上）")
             stats["skipped"] += len(videos)
             break
         try:
@@ -141,6 +172,7 @@ def index_folder(root: Path, db: DB, model_name: str = config.MODEL_NAME, batch_
             print(f"  ! skip {p.name}: {e}")
             stats["skipped"] += 1
         print(f"  videos {j}/{len(videos)}  ({time.time() - t0:.0f}s)", flush=True)
+        emit({"stage": "videos", "done": j, "total": len(videos)})
 
     db.commit()
     return stats

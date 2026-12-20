@@ -2,7 +2,13 @@
 __pycache__/
 *.pyc
 *.egg-info/
+build/
+dist/
+build_assets/
 demo_library/
 out/
 *.db
 *.mp4
+*.spec
+# real-album evaluation artifacts (personal photos, derived contact sheets, model DBs)
+eval/

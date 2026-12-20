@@ -11,7 +11,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 from .memories import Memories
-from .metadata import load_image
+from .metadata import find_ffmpeg, load_image
 
 W, H, FPS = 1280, 720, 24
 FONT_CANDIDATES = [
@@ -102,8 +102,11 @@ def render_recap(mem: Memories, year: int, out: Path, seconds: float = 3.0, fade
     slides = _slides_for_year(mem, year, max_photos)
     n_hold = int(seconds * FPS)
     n_fade = int(fade * FPS)
+    ffmpeg = find_ffmpeg()
+    if not ffmpeg:
+        raise RuntimeError("未找到 ffmpeg：年度视频渲染需要 FFmpeg，或安装 imageio-ffmpeg")
     proc = subprocess.Popen(
-        ["ffmpeg", "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}", "-r", str(FPS),
+        [ffmpeg, "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}", "-r", str(FPS),
          "-i", "-", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "22", "-movflags", "+faststart", str(out)],
         stdin=subprocess.PIPE,
     )

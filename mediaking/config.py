@@ -18,3 +18,9 @@ VIDEO_EXT = {".mp4", ".mov", ".m4v", ".avi", ".mkv", ".3gp", ".webm"}
 # Video sampling: one frame every N seconds, capped.
 VIDEO_MIN_INTERVAL = 3.0
 VIDEO_MAX_FRAMES = 24
+
+# Top-1 CLIP cosine below this is surfaced to the user as "low confidence" (it does NOT
+# hide results). Calibrated on the hand-labelled 2014 Camera album (Chinese-CLIP ViT-B/16):
+# all 5 absent-topic queries fell below it, while most positive queries were above it.
+# Re-calibrate with eval/real_2014 when the model or score normalisation changes.
+LOW_CONFIDENCE_SCORE = float(os.environ.get("MEDIAKING_LOW_CONFIDENCE", "0.42"))

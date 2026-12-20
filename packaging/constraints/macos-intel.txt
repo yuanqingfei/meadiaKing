@@ -1,0 +1,7 @@
+# Intel Mac (macOS x86_64) compatibility pins.
+# PyTorch stopped publishing macOS x86_64 wheels after 2.2.2, and transformers 5.x
+# requires torch>=2.6; transformers 4.57.1 still supports torch 2.2.x.
+# numpy<2 is required by the torch 2.2.2 build.
+torch==2.2.2
+transformers==4.57.1
+numpy==1.26.4

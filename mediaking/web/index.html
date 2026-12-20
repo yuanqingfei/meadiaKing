@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="referrer" content="no-referrer">
+  <title>MediaKing · 本地相册搜索</title>
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+  <div class="page">
+    <header class="topbar">
+      <a class="brand" href="/" aria-label="MediaKing 首页">
+        <span class="brand-mark" aria-hidden="true">M</span>
+        <span class="brand-text">
+          <strong>MediaKing</strong>
+          <span>本地私有 · 自然语言相册搜索</span>
+        </span>
+      </a>
+      <div class="topbar-actions">
+        <span class="local-badge"><span class="local-dot" aria-hidden="true"></span>全程本机运行</span>
+        <button class="btn btn-ghost" id="openIndexBtn" type="button">相册与索引</button>
+        <button class="btn btn-quiet" id="quitBtn" type="button" title="停止本地服务并退出">退出</button>
+      </div>
+    </header>
+
+    <main class="main">
+      <section class="library" aria-label="相册索引概览">
+        <div class="stat-card">
+          <span class="stat-label">照片</span>
+          <strong id="statPhotos">—</strong>
+        </div>
+        <div class="stat-card">
+          <span class="stat-label">视频</span>
+          <strong id="statVideos">—</strong>
+        </div>
+        <div class="stat-card stat-card-wide">
+          <span class="stat-label">时间范围</span>
+          <strong id="statRange" class="stat-small">—</strong>
+        </div>
+        <div class="stat-card">
+          <span class="stat-label">有定位</span>
+          <strong id="statGeo">—</strong>
+        </div>
+        <div class="stat-card stat-card-wide">
+          <span class="stat-label">本地模型</span>
+          <strong id="statModel" class="stat-small">—</strong>
+        </div>
+      </section>
+
+      <section class="search-card" id="searchCard" aria-label="搜索">
+        <form id="searchForm" class="search-form" autocomplete="off">
+          <label class="visually-hidden" for="query">搜索照片和视频</label>
+          <div class="search-box">
+            <span class="search-icon" aria-hidden="true">⌕</span>
+            <input id="query" name="query" type="search" maxlength="200"
+                   placeholder="用一句话描述想找的照片，例如：三年前在杭州吃火锅"
+                   enterkeyhint="search">
+            <select id="topK" aria-label="最多返回条数">
+              <option value="20" selected>20 条</option>
+              <option value="50">50 条</option>
+              <option value="100">100 条</option>
+            </select>
+            <button class="btn btn-primary" id="searchBtn" type="submit">搜索</button>
+          </div>
+        </form>
+        <div class="examples" aria-label="示例查询">
+          <span class="examples-label">试试</span>
+          <button type="button" class="chip example" data-query="孩子">孩子</button>
+          <button type="button" class="chip example" data-query="红色的花">红色的花</button>
+          <button type="button" class="chip example" data-query="聚餐">聚餐</button>
+          <button type="button" class="chip example" data-query="坐船的照片">坐船的照片</button>
+        </div>
+      </section>
+
+      <section id="emptyState" class="empty-state" hidden>
+        <div class="empty-mark" aria-hidden="true">＋</div>
+        <h2>还没有索引照片</h2>
+        <p>选择一个本机的照片文件夹，MediaKing 会在本机建立索引。之后就可以用一句话搜索照片和视频了。</p>
+        <button class="btn btn-primary" id="emptyIndexBtn" type="button">选择文件夹开始</button>
+      </section>
+
+      <section id="welcome" class="welcome" hidden>
+        <h2>用一句话，找到那张照片</h2>
+        <p class="lead">MediaKing 先理解时间、地点和类型，再用本地图文模型按语义匹配。不需要手动打标签，也不会上传照片。</p>
+        <div class="feature-grid">
+          <div class="feature">
+            <span class="feature-icon" aria-hidden="true">⌕</span>
+            <h3>模糊描述也能搜</h3>
+            <p>“坐船的照片”“水族馆”——表达意思相近即可，不需要字面匹配。</p>
+          </div>
+          <div class="feature">
+            <span class="feature-icon" aria-hidden="true">◷</span>
+            <h3>时间与地点同时筛</h3>
+            <p>“2014年5月的花”“去年夏天海边的视频”——先结构化过滤，再按内容排序。</p>
+          </div>
+          <div class="feature">
+            <span class="feature-icon" aria-hidden="true">⌂</span>
+            <h3>只在本机运行</h3>
+            <p>索引、缩略图、搜索都在这个进程里完成；浏览器只连接 127.0.0.1。</p>
+          </div>
+        </div>
+      </section>
+
+      <section id="resultSection" class="results-section" hidden aria-live="polite">
+        <div class="section-head">
+          <div>
+            <h2 id="resultTitle">搜索结果</h2>
+            <p id="resultMeta" class="muted"></p>
+          </div>
+          <div id="parseChips" class="chips" aria-label="查询解析"></div>
+        </div>
+        <div id="confidenceWarning" class="confidence-warning" hidden>
+          <strong>低置信度</strong>
+          <span id="confidenceText"></span>
+        </div>
+        <div id="noResults" class="no-results" hidden>
+          <strong>没有找到匹配的照片或视频</strong>
+          <span class="muted">试试更短的内容词，或者去掉时间、地点限制。</span>
+        </div>
+        <div id="results" class="grid"></div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <span>照片、缩略图和索引只保存在本机。</span>
+      <span id="dbInfoFooter" class="footer-path"></span>
+    </footer>
+  </div>
+
+  <dialog id="indexDialog" class="dialog" aria-labelledby="indexTitle">
+    <div class="dialog-inner">
+      <header class="dialog-head">
+        <div>
+          <h2 id="indexTitle">相册与索引</h2>
+          <p class="muted">添加本机的照片或视频文件夹。再次点击即可只处理新增或变更的文件。</p>
+        </div>
+        <button type="button" class="icon-btn" id="closeIndexBtn" aria-label="关闭">✕</button>
+      </header>
+
+      <label class="field-label" for="folderInput">照片文件夹 <span class="muted">（每行一个绝对路径）</span></label>
+      <textarea id="folderInput" rows="4" spellcheck="false"
+                placeholder="C:\Users\你的名字\Pictures"></textarea>
+      <div class="dialog-actions">
+        <button class="btn btn-primary" id="startIndexBtn" type="button">开始索引 / 更新</button>
+        <span id="indexHint" class="muted">索引在后台运行，关闭这个窗口不会中断。</span>
+      </div>
+
+      <div id="jobPanel" class="job-panel" hidden>
+        <div class="job-head">
+          <strong id="jobState">准备中…</strong>
+          <span id="jobTime" class="muted"></span>
+        </div>
+        <progress id="jobProgress" max="100"></progress>
+        <p id="jobDetail" class="job-detail"></p>
+      </div>
+
+      <div id="videoCapability" class="capability-note" hidden></div>
+
+      <div class="dialog-note">
+        <p>索引只把元数据与向量写入本机 SQLite：<code id="dbInfo">—</code></p>
+        <p>首次索引会下载 Chinese-CLIP 模型与离线地名库，时间取决于网络与照片数量；之后可完全离线使用。视频索引默认使用随依赖安装的 imageio-ffmpeg（也支持系统 ffmpeg）。</p>
+      </div>
+    </div>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" hidden></div>
+  <div id="exitScreen" class="exit-screen" hidden>
+    <div class="exit-card">
+      <div class="exit-mark" aria-hidden="true">✓</div>
+      <h2>MediaKing 已退出</h2>
+      <p>本地服务已经停止，现在可以关闭这个页面了。</p>
+    </div>
+  </div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

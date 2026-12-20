@@ -166,6 +166,27 @@ def parse_query(text: str, gaz: Gazetteer | None = None, now: datetime | None = 
         return m
 
     # --- absolute dates
+    # Day-level dates must be consumed before the year-month patterns below, otherwise
+    # "2014-05-24" would be read as 2014-05 with "24" left over in the semantic query.
+    while m := eat(r"(?<!\d)(\d{4})\s*年\s*" + NUM + r"\s*月\s*" + NUM + r"\s*[日号]"):
+        y, mo, d = int(m.group(1)), cn2int(m.group(2)), cn2int(m.group(3))
+        if mo and d:
+            try:
+                start = datetime(y, mo, d)
+            except ValueError:
+                q.explain.append(f"无效日期: {y}年{mo}月{d}日")
+            else:
+                ranges.append((start, start + timedelta(days=1)))
+                q.explain.append(f"时间: {y}年{mo}月{d}日")
+    while m := eat(r"(?<!\d)(\d{4})\s*[-/.]\s*(\d{1,2})\s*[-/.]\s*(\d{1,2})(?!\d)"):
+        y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        try:
+            start = datetime(y, mo, d)
+        except ValueError:
+            q.explain.append(f"无效日期: {y}-{mo}-{d}")
+        else:
+            ranges.append((start, start + timedelta(days=1)))
+            q.explain.append(f"时间: {y}年{mo}月{d}日")
     while m := eat(r"(\d{4})\s*年\s*" + NUM + r"\s*月份?"):
         y, mo = int(m.group(1)), cn2int(m.group(2))
         if mo and 1 <= mo <= 12:

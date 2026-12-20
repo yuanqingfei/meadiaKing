@@ -14,14 +14,19 @@ dependencies = [
     "pillow>=10",
     "pillow-heif>=0.16",
     "numpy>=1.26",
+    "imageio-ffmpeg>=0.5",   # bundled ffmpeg binary, so video indexing works without a system install
 ]
 
 [project.optional-dependencies]
 demo = ["piexif>=1.1"]
 dev = ["pytest>=8", "piexif>=1.1"]
+build = ["pyinstaller>=6.0"]
 
 [project.scripts]
 mediaking = "mediaking.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["mediaking*"]
+
+[tool.setuptools.package-data]
+mediaking = ["web/*.html", "web/*.css", "web/*.js"]

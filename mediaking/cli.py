@@ -55,10 +55,15 @@ def cmd_search(args):
 
 
 def _run_search(lib, text, args):
+    from .search import search_confidence
+
     q, hits = lib.search(text, top_k=args.top, min_score=args.min_score, now=_now(args))
     print("解析: " + (" | ".join(q.explain) or "(无)"))
+    confidence = search_confidence(q, hits)
     if not hits:
         print("  没有找到匹配的照片或视频")
+    elif confidence and confidence["level"] == "low":
+        print("  ⚠ " + confidence["message"])
     for h in hits:
         r = h.rec
         when = r["taken_at"].strftime("%Y-%m-%d %H:%M") if r["taken_at"] else "?"
@@ -121,6 +126,14 @@ def cmd_stats(args):
     print("cities: " + ", ".join(f"{a}({b})" for a, b in cities))
 
 
+def cmd_serve(args):
+    from .server import serve_app
+    try:
+        serve_app(db_path=args.db, port=args.port, open_browser=args.open)
+    except OSError as exc:
+        sys.exit(f"无法启动本地应用（端口 {args.port} 可能已被占用）: {exc}")
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="mediaking", description="本地私有的照片/视频 AI 搜索与回忆整理")
     p.add_argument("--db", default=str(config.DEFAULT_DB), help="index file (default: %(default)s)")
@@ -155,6 +168,11 @@ def main(argv=None):
 
     s = sub.add_parser("stats", help="index statistics")
     s.set_defaults(func=cmd_stats)
+
+    s = sub.add_parser("serve", help="start the local Web App (loopback only)")
+    s.add_argument("--port", type=int, default=8765)
+    s.add_argument("--open", action="store_true", help="open the local URL in the default browser")
+    s.set_defaults(func=cmd_serve)
 
     args = p.parse_args(argv)
     args.func(args)

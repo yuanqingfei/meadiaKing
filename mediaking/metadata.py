@@ -1,7 +1,9 @@
-"""Extract capture time, GPS and basic properties from photos (EXIF) and videos (ffprobe)."""
+"""Extract capture time, GPS and basic properties from photos (EXIF) and videos (ffprobe/ffmpeg)."""
 from __future__ import annotations
 
+import functools
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -95,38 +97,136 @@ def load_image(path: Path, max_side: int = 512) -> Image.Image:
 _ISO6709 = re.compile(r"([+-]\d+(?:\.\d+)?)([+-]\d+(?:\.\d+)?)")
 
 
+# ---------------------------------------------------------------- ffmpeg tools
+def _find_tool(name: str, env_var: str) -> str | None:
+    override = os.environ.get(env_var)
+    if override:
+        p = Path(override).expanduser()
+        if p.is_file():
+            return str(p)
+    return shutil.which(name)
+
+
+@functools.lru_cache(maxsize=1)
+def find_ffmpeg() -> str | None:
+    """Absolute path to ffmpeg: system PATH, MEDIAKING_FFMPEG, or bundled imageio-ffmpeg.
+
+    ``imageio-ffmpeg`` is a regular dependency and ships a static ffmpeg binary, so video
+    indexing works out of the box on a machine without a system FFmpeg installation.
+    """
+    found = _find_tool("ffmpeg", "MEDIAKING_FFMPEG")
+    if found:
+        return found
+    try:
+        import imageio_ffmpeg
+
+        exe = imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception:
+        exe = None
+    if exe and Path(exe).is_file():
+        return str(exe)
+    return None
+
+
+@functools.lru_cache(maxsize=1)
+def find_ffprobe() -> str | None:
+    """ffprobe is optional; without it we fall back to parsing ``ffmpeg -i`` output."""
+    found = _find_tool("ffprobe", "MEDIAKING_FFPROBE")
+    if found:
+        return found
+    ffmpeg = find_ffmpeg()
+    if ffmpeg:
+        sibling = Path(ffmpeg).with_name("ffprobe.exe" if ffmpeg.lower().endswith(".exe") else "ffprobe")
+        if sibling.is_file():
+            return str(sibling)
+    return None
+
+
+def video_capabilities() -> dict:
+    """Small JSON-safe capability block for the Web UI / preflight messages."""
+    ffmpeg = find_ffmpeg()
+    ffprobe = find_ffprobe()
+    return {
+        "video_ready": ffmpeg is not None,
+        "ffmpeg": ffmpeg is not None,
+        "ffprobe": ffprobe is not None,
+        "ffmpeg_path": ffmpeg,
+        "ffprobe_path": ffprobe,
+    }
+
+
 def have_ffmpeg() -> bool:
-    return shutil.which("ffmpeg") is not None and shutil.which("ffprobe") is not None
+    """True when video frames can be decoded (ffprobe is no longer mandatory)."""
+    return find_ffmpeg() is not None
 
 
-def read_video_meta(path: Path) -> MediaMeta:
-    meta = MediaMeta()
-    if not have_ffmpeg():
-        return meta
-    out = subprocess.run(
-        ["ffprobe", "-v", "error", "-print_format", "json", "-show_format", "-show_streams", str(path)],
-        capture_output=True, text=True,
-    )
-    if out.returncode != 0:
-        return meta
-    info = json.loads(out.stdout or "{}")
-    fmt = info.get("format", {})
-    tags = {k.lower(): v for k, v in (fmt.get("tags") or {}).items()}
-    for s in info.get("streams", []):
+_FFMPEG_DURATION = re.compile(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)")
+_FFMPEG_VIDEO_DIM = re.compile(r"Stream #.*?Video:.*?(?<!\d)(\d{2,5})x(\d{2,5})")
+_FFMPEG_TAG_LINE = re.compile(r"^\s*([A-Za-z0-9_.-]+)\s*:\s*(.*?)\s*$", re.M)
+
+
+def _parse_ffmpeg_probe(stderr: str) -> dict:
+    """Extract duration / dimensions / tags from ``ffmpeg -hide_banner -i`` stderr.
+
+    This is the ffprobe-less fallback used with the bundled imageio-ffmpeg binary.
+    Kept as a pure function so it can be unit-tested without a real video.
+    """
+    duration = None
+    m = _FFMPEG_DURATION.search(stderr or "")
+    if m:
+        h, min_, sec = m.groups()
+        duration = int(h) * 3600 + int(min_) * 60 + float(sec)
+    width = height = None
+    d = _FFMPEG_VIDEO_DIM.search(stderr or "")
+    if d:
+        width, height = int(d.group(1)), int(d.group(2))
+    tags: dict[str, str] = {}
+    for line in _FFMPEG_TAG_LINE.finditer(stderr or ""):
+        key, value = line.group(1).lower(), line.group(2).strip()
+        if key and value:
+            tags.setdefault(key, value)
+    return {"duration": duration, "width": width, "height": height, "tags": tags}
+
+
+def _probe_from_ffprobe_json(info: dict) -> dict:
+    fmt = info.get("format") or {}
+    tags = {str(k).lower(): str(v) for k, v in (fmt.get("tags") or {}).items() if v is not None}
+    width = height = None
+    for s in info.get("streams", []) or []:
         if s.get("codec_type") == "video":
-            meta.width, meta.height = s.get("width"), s.get("height")
+            width, height = s.get("width"), s.get("height")
             for k, v in (s.get("tags") or {}).items():
-                tags.setdefault(k.lower(), v)
+                if v is not None:
+                    tags.setdefault(str(k).lower(), str(v))
             break
     try:
-        meta.duration = float(fmt.get("duration"))
+        duration = float(fmt.get("duration"))
     except (TypeError, ValueError):
-        pass
+        duration = None
+    return {"duration": duration, "width": width, "height": height, "tags": tags}
+
+
+def _probe_with_ffmpeg(path: Path, ffmpeg: str) -> dict | None:
+    out = subprocess.run(
+        [ffmpeg, "-hide_banner", "-nostdin", "-i", str(path)],
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+    )
+    if not out.stderr:
+        return None
+    return _parse_ffmpeg_probe(out.stderr)
+
+
+def _apply_video_probe(meta: MediaMeta, info: dict) -> MediaMeta:
+    if info.get("width"):
+        meta.width, meta.height = info.get("width"), info.get("height")
+    if info.get("duration") is not None:
+        meta.duration = info["duration"]
+    tags = info.get("tags") or {}
     # Apple stores local time with offset here; prefer it over UTC creation_time.
     ct = tags.get("com.apple.quicktime.creationdate") or tags.get("creation_time")
     if ct:
         try:
-            dt = datetime.fromisoformat(ct.replace("Z", "+00:00"))
+            dt = datetime.fromisoformat(str(ct).replace("Z", "+00:00"))
             if dt.tzinfo is not None and "com.apple.quicktime.creationdate" not in tags:
                 dt = dt.astimezone()  # UTC -> local wall clock
             meta.taken_at = dt.replace(tzinfo=None)
@@ -135,12 +235,37 @@ def read_video_meta(path: Path) -> MediaMeta:
             pass
     loc = tags.get("com.apple.quicktime.location.iso6709") or tags.get("location") or tags.get("location-eng")
     if loc:
-        m = _ISO6709.search(loc)
+        m = _ISO6709.search(str(loc))
         if m:
             meta.lat, meta.lon = float(m.group(1)), float(m.group(2))
-    model = tags.get("com.apple.quicktime.model") or tags.get("model")
-    meta.camera = model
+    meta.camera = tags.get("com.apple.quicktime.model") or tags.get("model")
     return meta
+
+
+def read_video_meta(path: Path) -> MediaMeta:
+    meta = MediaMeta()
+    info = None
+    ffprobe = find_ffprobe()
+    if ffprobe:
+        try:
+            out = subprocess.run(
+                [ffprobe, "-v", "error", "-print_format", "json", "-show_format", "-show_streams", str(path)],
+                capture_output=True, text=True, encoding="utf-8", errors="replace",
+            )
+            if out.returncode == 0:
+                info = _probe_from_ffprobe_json(json.loads(out.stdout or "{}"))
+        except (OSError, ValueError):
+            info = None
+    if info is None:
+        ffmpeg = find_ffmpeg()
+        if ffmpeg:
+            try:
+                info = _probe_with_ffmpeg(path, ffmpeg)
+            except OSError:
+                info = None
+    if info is None:
+        return meta
+    return _apply_video_probe(meta, info)
 
 
 def file_mtime_dt(path: Path) -> datetime:

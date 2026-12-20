@@ -7,8 +7,9 @@
 
 ```bash
 python3 -m venv .venv && . .venv/bin/activate
-pip install -e ".[dev]"          # 需要 ffmpeg 处理视频：apt install ffmpeg / brew install ffmpeg
+pip install -e ".[dev]"          # 视频用随依赖安装的 imageio-ffmpeg；系统 ffmpeg/ffprobe 会自动优先使用
 
+mediaking serve --open            # 本地 Web 应用：在页面里添加文件夹、建索引、搜索
 mediaking index ~/Pictures        # 增量索引（只处理新增/修改的文件，删除的会自动清理）
 mediaking search "三年前在杭州吃火锅的照片"
 mediaking search                  # 交互模式，模型常驻，连续查询
@@ -16,6 +17,33 @@ mediaking search "去年夏天在海边的视频" --html out/search.html
 mediaking memories --html out/memories.html     # 事件 / 旅行 / 年度故事 / 那年今日
 mediaking recap --year 2024 -o out/recap_2024.mp4   # 年度回忆视频
 ```
+
+### 本地 Web 应用（推荐入口）
+
+```bash
+mediaking serve --open                       # 默认 http://127.0.0.1:8765
+mediaking --db ~/Pictures/mediaking.db serve --port 8765
+```
+
+页面右上角「相册与索引」里填写本机照片文件夹即可建立**全量索引**；再次点击只处理新增/变更
+（**增量更新**），任务在后台线程运行并显示进度。索引完成后直接在搜索框问
+「三年前在杭州吃火锅的照片」；结果卡片可以打开缩略图/原图。
+Web 服务只绑定 `127.0.0.1`，不开放局域网或公网，照片、缩略图与索引都不会离开本机。
+
+当前 Web 第一版包含：**相册概览、索引/增量更新任务与进度、自然语言搜索、缩略图与原图查看**。
+`memories` / `recap` 仍在 Engine 层，下一阶段接入同一个界面。
+
+视频无需单独安装 ffmpeg：`imageio-ffmpeg` 自带一份静态 ffmpeg。装了系统 `ffmpeg`/`ffprobe` 会优先使用；
+也可以用 `MEDIAKING_FFMPEG` / `MEDIAKING_FFPROBE` 指定路径。缺少 ffprobe 时会回退解析 `ffmpeg -i` 的
+时长、拍摄时间和 GPS；索引面板会在开始前显示视频支持是否就绪。
+
+语义搜索默认返回完整的 top-K 排序，不再用隐藏的 `top1 - 0.06` 截断结果。Top1 相似度低于校准值
+（`MEDIAKING_LOW_CONFIDENCE`，默认 0.42）时，CLI 和 Web 会显示**低置信度警告**，但仍展示结果；
+需要硬阈值时可显式传 `--min-score`。该阈值只在 177 张真实相册上校准，是警告信号，不是可靠的“无答案”判断。
+
+架构是**模块化单体**：`Engine`（索引、检索、模型）← `Service`（JSON API、后台任务）← `HTTP/Web UI`。
+三层在同一个进程里直接调用；现有 CLI 仍直接使用同一套底层组件。将来需要多端时，只需把同一套
+Service 接口装进本机常驻的 Hub 服务，手机作为薄客户端连接，不需要重写索引和检索。
 
 没有现成素材？生成一个演示相册（Wikimedia Commons 图片 + 伪造的 EXIF 时间/GPS，横跨 2023–2026 年多次旅行）：
 
@@ -29,7 +57,7 @@ python scripts/make_demo_library.py demo_library
 | 维度 | 示例 | 实现 |
 |---|---|---|
 | 相对时间 | 三年前 / 去年 / 前年 / 上个月 / 最近7天 / 3 years ago | 规则解析 |
-| 绝对时间 | 2023年5月 / 2024 / 2023-05 | 规则解析 |
+| 绝对时间 | 2023年5月 / 2024 / 2023-05 / 2014年5月24日 / 2014-05-24 | 规则解析（含日粒度） |
 | 节日 | 春节 / 中秋（农历表）/ 国庆 / 五一 / 元旦 / 圣诞 | 节日日期窗口 |
 | 季节/时段 | 夏天 / 寒假 / 晚上 / 周末 | 月份、小时、星期过滤 |
 | 地点 | 杭州 / 成都 / Sanya | GeoNames 离线地名库（含中文别名）+ 距离半径匹配 |
@@ -64,15 +92,48 @@ python scripts/make_demo_library.py demo_library
 
 | 模块 | 说明 |
 |---|---|
-| [`metadata.py`](mediaking/metadata.py) | EXIF（含 HEIC）、视频 QuickTime/ISO6709 位置与时间 |
+| [`metadata.py`](mediaking/metadata.py) | EXIF（含 HEIC）、视频 ffprobe/ffmpeg 元数据、内置 ffmpeg 自动发现 |
 | [`geo.py`](mediaking/geo.py) | GeoNames cities15000 离线地名库，中文名解析，偏向大城市的逆地理编码 |
 | [`embed.py`](mediaking/embed.py) | 本地 CLIP（自动选择 CUDA / Apple MPS / CPU） |
 | [`indexer.py`](mediaking/indexer.py) | 增量索引、视频抽帧 |
 | [`query.py`](mediaking/query.py) | 中文/英文自然语言 → 结构化查询 |
-| [`search.py`](mediaking/search.py) | 过滤 + 语义排序（自适应阈值） |
+| [`search.py`](mediaking/search.py) | 过滤 + 语义排序 + 低置信度提示（默认不隐藏结果） |
 | [`memories.py`](mediaking/memories.py) | 事件、旅行、年度故事、那年今日 |
 | [`recap.py`](mediaking/recap.py) | 年度回忆视频（标题卡 / Ken Burns / 转场） |
 | [`report.py`](mediaking/report.py) | 自包含 HTML 报告 |
+| [`engine.py`](mediaking/engine.py) | Engine 门面：缓存 Library、索引/增量更新、统计、后台任务进度事件 |
+| [`service.py`](mediaking/service.py) | Service JSON 接口：搜索、统计、索引任务状态（无 HTTP 依赖） |
+| [`server.py`](mediaking/server.py) | 本地 HTTP 适配器：回环地址限制、CSP、缩略图/原图、静态 Web UI |
+| [`web/`](mediaking/web/) | 无外部依赖的本地 Web 界面（HTML/CSS/JS） |
+
+## 分发给朋友试用（Windows x64 / Intel Mac）
+
+在目标系统上构建（PyInstaller 不能交叉编译）：
+
+```bash
+pip install -e ".[build]"
+python scripts/build_desktop.py
+```
+
+默认会把 Chinese-CLIP 权重（约 753 MB）和 GeoNames 一起放进包里，输出：
+
+- Windows x64：`dist/MediaKing-win-x64.zip`（解压后双击 `MediaKing.exe`）；
+- Intel Mac（x86_64）：`dist/MediaKing-mac-x86_64.zip`（解压后得到 `MediaKing.app` 和 `使用说明.txt`）。
+
+朋友不需要装 Python、ffmpeg 或联网下载模型。窗口版启动器 [desktop.py](mediaking/desktop.py) 会：
+自动选一个空闲的 `127.0.0.1` 端口、打开默认浏览器、把索引放在系统用户数据目录
+（Windows `%LOCALAPPDATA%\MediaKing`，macOS `~/Library/Application Support/MediaKing`），
+日志写入同目录的 `mediaking.log`。页面右上角的「退出」会停止本地服务。
+
+**Intel Mac 注意**：PyTorch 最后一个提供 macOS x86_64 wheel 的版本是 2.2.2，而 transformers 5.x 要求
+torch ≥ 2.6，所以 Mac Intel 构建必须使用 [macos-intel.txt](packaging/constraints/macos-intel.txt) 里的固定版本
+（torch 2.2.2 / transformers 4.57.1 / numpy 1.26.4）。CI 模板在
+`packaging/build-desktop.workflow.yml`：复制到 `.github/workflows/build-desktop.yml` 并提交后，
+在 Actions 里手动运行，或推送 `v*` tag，即可下载两个 zip。它包含 `windows-latest` 和
+`macos-15-intel` 两个任务（后者是 GitHub 目前唯一还提供的 x86_64 macOS runner）。
+未签名的试用包在 Windows 会弹 SmartScreen、在 macOS 需要右键 → 打开（或「仍要打开」）。
+
+`--no-model` 可以构建不内置模型的小包（首次启动从 Hugging Face 下载）；`--no-zip` 只生成目录。
 
 ## 原型的局限 & 下一步
 

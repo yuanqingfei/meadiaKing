@@ -10,7 +10,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from .metadata import load_image
+from .metadata import find_ffmpeg, load_image
 
 CSS = """
 :root{--bg:#0f1115;--card:#181b22;--muted:#8b93a7;--fg:#e8ebf2;--acc:#f5b041}
@@ -29,12 +29,16 @@ a{color:inherit;text-decoration:none}
 """
 
 
-def thumb_b64(rec: dict, t: float | None = None, size: int = 360) -> str:
+def thumb_jpeg(rec: dict, t: float | None = None, size: int = 360) -> bytes:
+    """Return an upright JPEG thumbnail as bytes (shared by HTML reports and the local app)."""
     try:
         if rec["kind"] == "video":
             with tempfile.TemporaryDirectory() as td:
                 out = Path(td) / "f.jpg"
-                subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{t or 0:.2f}", "-i", rec["path"],
+                ffmpeg = find_ffmpeg()
+                if not ffmpeg:
+                    raise RuntimeError("未找到 ffmpeg，无法生成视频缩略图")
+                subprocess.run([ffmpeg, "-v", "error", "-ss", f"{t or 0:.2f}", "-i", rec["path"],
                                 "-frames:v", "1", str(out)], check=False)
                 im = load_image(out, size)
         else:
@@ -43,7 +47,11 @@ def thumb_b64(rec: dict, t: float | None = None, size: int = 360) -> str:
         im = Image.new("RGB", (size, size * 3 // 4), (40, 44, 56))
     buf = io.BytesIO()
     im.save(buf, "JPEG", quality=78)
-    return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
+    return buf.getvalue()
+
+
+def thumb_b64(rec: dict, t: float | None = None, size: int = 360) -> str:
+    return "data:image/jpeg;base64," + base64.b64encode(thumb_jpeg(rec, t, size)).decode()
 
 
 def _card(rec: dict, extra: str = "", t: float | None = None) -> str:

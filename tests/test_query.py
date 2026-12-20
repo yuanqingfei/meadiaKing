@@ -45,6 +45,34 @@ def test_month_and_daypart():
     assert q.kind == "photo"
 
 
+def test_explicit_day_chinese_format():
+    q = parse_query("2014年5月24日的照片", now=NOW)
+    assert q.ranges == [(datetime(2014, 5, 24), datetime(2014, 5, 25))]
+    assert q.semantic == ""
+    assert q.kind == "photo"
+    assert any("2014年5月24日" in e for e in q.explain)
+
+
+def test_explicit_day_iso_formats_and_semantic():
+    for text in ("2014-05-24 坐船", "2014/5/24 坐船", "2014.05.24 坐船"):
+        q = parse_query(text, now=NOW)
+        assert q.ranges == [(datetime(2014, 5, 24), datetime(2014, 5, 25))], text
+        assert q.semantic == "坐船", text
+
+
+def test_explicit_day_with_daypart():
+    q = parse_query("2014年5月24日下午的照片", now=NOW)
+    assert q.ranges == [(datetime(2014, 5, 24), datetime(2014, 5, 25))]
+    assert 15 in q.hours and 9 not in q.hours
+    assert q.semantic == ""
+
+
+def test_invalid_day_does_not_crash():
+    q = parse_query("2014年2月30日的照片", now=NOW)
+    assert q.ranges is None
+    assert any("无效日期" in e for e in q.explain)
+
+
 def test_english():
     q = parse_query("photos of beach 2 years ago", now=NOW)
     assert q.kind == "photo"
