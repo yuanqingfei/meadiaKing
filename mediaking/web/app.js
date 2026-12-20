@@ -105,7 +105,9 @@
     const excludedNote = $id("excludedNote");
     if (excluded > 0) {
       excludedNote.hidden = false;
-      excludedNote.textContent = `已自动排除 ${excluded} 张屏幕/文档照片（不参与搜索和回忆）。`;
+      let note = `已自动排除 ${excluded} 张屏幕/文档照片（不参与搜索和回忆）。`;
+      if (stats.ocr_with_text) note += ` 其中 ${stats.ocr_with_text} 张已识别出图片文字，可勾选“也搜图片文字”。`;
+      excludedNote.textContent = note;
     } else {
       excludedNote.hidden = true;
     }
@@ -145,6 +147,7 @@
     if (!has) {
       $id("welcome").hidden = true;
       $id("resultSection").hidden = true;
+      $id("ocrSection").hidden = true;
       return;
     }
     if (!state.searched) $id("welcome").hidden = false;
@@ -262,6 +265,59 @@
     grid.appendChild(frag);
   }
 
+  function buildOcrCard(hit) {
+    const card = document.createElement("a");
+    card.className = "ocr-card";
+    card.href = `/api/media/${hit.id}`;
+    card.target = "_blank";
+    card.rel = "noopener";
+    card.title = "打开原图";
+
+    const img = document.createElement("img");
+    img.loading = "lazy";
+    img.alt = "";
+    img.src = `/api/thumb/${hit.id}?size=240`;
+    card.appendChild(img);
+
+    const body = document.createElement("div");
+    body.className = "ocr-card-body";
+    const snippet = document.createElement("div");
+    snippet.className = "ocr-snippet";
+    snippet.textContent = hit.snippet || "（无文字片段）";
+    body.appendChild(snippet);
+    const meta = document.createElement("div");
+    meta.className = "ocr-meta";
+    meta.textContent = `${fmtDateTime(hit.taken_at)} · ${hit.city || "无定位"} · ${hit.name}`;
+    body.appendChild(meta);
+    card.appendChild(body);
+    return card;
+  }
+
+  function hideOcrResults() {
+    $id("ocrSection").hidden = true;
+    $id("ocrResults").replaceChildren();
+  }
+
+  async function runTextSearch(query, topK) {
+    $id("ocrSection").hidden = false;
+    $id("ocrResults").replaceChildren();
+    $id("noOcrResults").hidden = true;
+    $id("ocrMeta").textContent = "正在搜索图片文字…";
+    try {
+      const data = await postJson("/api/search-text", { query, top_k: topK });
+      $id("ocrMeta").textContent = data.count
+        ? `${data.count} 个图片文字匹配 · 只来自屏幕/文档照片`
+        : "0 个图片文字匹配";
+      $id("noOcrResults").hidden = data.count !== 0;
+      const frag = document.createDocumentFragment();
+      for (const hit of data.hits) frag.appendChild(buildOcrCard(hit));
+      $id("ocrResults").appendChild(frag);
+    } catch (err) {
+      $id("ocrMeta").textContent = "图片文字搜索失败";
+      showToast(err.message || String(err), true);
+    }
+  }
+
   async function runSearch(rawQuery) {
     const query = String(rawQuery || "").trim();
     if (!query) {
@@ -285,6 +341,11 @@
       const topK = Number($id("topK").value) || 20;
       const data = await postJson("/api/search", { query, top_k: topK });
       renderResults(data);
+      if ($id("includeText").checked) {
+        await runTextSearch(query, topK);
+      } else {
+        hideOcrResults();
+      }
       const url = new URL(location.href);
       url.searchParams.set("q", query);
       history.replaceState(null, "", url);
@@ -316,10 +377,12 @@
     const excluded = stats.excluded_screen || 0;
     const skipped = stats.skipped || 0;
     const removed = stats.removed || 0;
-    if (photos || videos || excluded || skipped || removed) {
+    const ocr = stats.ocr_processed || 0;
+    if (photos || videos || excluded || skipped || removed || ocr) {
       parts.push(`照片 ${photos} 张`);
       parts.push(`视频 ${videos} 段`);
       if (excluded) parts.push(`排除屏幕/文档 ${excluded} 张`);
+      if (ocr) parts.push(`OCR ${ocr} 张（${stats.ocr_with_text || 0} 张有文字）`);
       if (stats.skipped) parts.push(`跳过 ${stats.skipped} 个`);
       if (stats.removed) parts.push(`清理 ${stats.removed} 条已删除记录`);
       return `本次处理：${parts.join("，")}`;
@@ -336,6 +399,7 @@
     const extras = [];
     if (t.excluded_screen) extras.push(`排除屏幕/文档 ${t.excluded_screen} 张`);
     if (t.reclassified) extras.push(`重新分类 ${t.reclassified} 张旧照片`);
+    if (t.ocr_processed) extras.push(`OCR ${t.ocr_processed} 张（${t.ocr_with_text || 0} 张有文字）`);
     if (!t.photos && !t.videos) {
       let text = `扫描 ${t.scanned || 0} 个文件，没有新增或变更（已是最新）。`;
       if (extras.length) text += `本次${extras.join("，")}。`;
@@ -344,6 +408,7 @@
     let text = `完成：新增/更新照片 ${t.photos || 0} 张、视频 ${t.videos || 0} 段`;
     if (t.excluded_screen) text += `，排除屏幕/文档 ${t.excluded_screen} 张`;
     if (t.reclassified) text += `，重新分类 ${t.reclassified} 张旧照片`;
+    if (t.ocr_processed) text += `，OCR ${t.ocr_processed} 张（${t.ocr_with_text || 0} 张有文字）`;
     if (t.skipped) text += `，跳过 ${t.skipped} 个`;
     if (t.removed) text += `，清理 ${t.removed} 条已删除记录`;
     return `${text}。`;
@@ -389,6 +454,10 @@
         case "videos":
           pct = p.total ? (Number(p.done) / Number(p.total)) * 100 : null;
           detail = `正在处理视频 ${p.done ?? 0} / ${p.total ?? 0}`;
+          break;
+        case "ocr":
+          pct = p.total ? (Number(p.done) / Number(p.total)) * 100 : null;
+          detail = `正在识别图片文字 ${p.done ?? 0} / ${p.total ?? 0}（${p.with_text ?? 0} 张有文字）`;
           break;
         case "folder_done":
           detail = `${p.folder || ""} — ${statsLine(p.stats || {})}`;
@@ -525,6 +594,12 @@
     });
 
     $id("topK").addEventListener("change", () => {
+      if (state.searched && $id("query").value.trim() && !state.busy) {
+        runSearch($id("query").value);
+      }
+    });
+
+    $id("includeText").addEventListener("change", () => {
       if (state.searched && $id("query").value.trim() && !state.busy) {
         runSearch($id("query").value);
       }

@@ -130,6 +130,18 @@ class MediaService:
             "hits": out_hits,
         }
 
+    def search_text(self, query: str, top_k: int = 20) -> dict:
+        """Search text recognised in screen/document photos (separate from photo search)."""
+        if not isinstance(query, str) or not query.strip():
+            raise ServiceError("invalid_query", "请输入要搜索的图片文字")
+        try:
+            top_k = int(top_k)
+        except (TypeError, ValueError):
+            raise ServiceError("invalid_top_k", "top_k 必须是整数") from None
+        top_k = max(1, min(top_k, 100))
+        hits = self.engine.search_text(query.strip(), top_k=top_k)
+        return {"query": query.strip(), "count": len(hits), "hits": hits}
+
     # ------------------------------------------------------------------ index jobs
     def start_index(self, folders: str | list[str]) -> dict:
         raw_folders = folders.splitlines() if isinstance(folders, str) else folders

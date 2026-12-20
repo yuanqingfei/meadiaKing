@@ -1,0 +1,154 @@
+"""Local OCR text index for screen/document photos (optional RapidOCR dependency).
+
+Only media flagged ``is_screen=1`` are OCR'd; their text is stored in ``ocr_text`` and
+searched separately from normal photo search. Screenshots with readable text become
+findable without mixing them back into the photo/CLIP results.
+"""
+from __future__ import annotations
+
+import threading
+from datetime import datetime
+from pathlib import Path
+
+from . import config
+
+_engine = None
+_engine_lock = threading.Lock()
+
+
+def is_available() -> bool:
+    try:
+        import rapidocr  # noqa: F401
+
+        return True
+    except Exception:
+        return False
+
+
+def get_engine():
+    global _engine
+    with _engine_lock:
+        if _engine is None:
+            from rapidocr import RapidOCR
+
+            _engine = RapidOCR()
+        return _engine
+
+
+def recognize(path: str | Path) -> dict:
+    """Return {"text", "line_count", "mean_score"} for one image; never raises on decode."""
+    try:
+        engine = get_engine()
+        try:
+            res = engine(str(path))
+        except Exception:
+            # HEIC and other formats RapidOCR cannot open directly go through Pillow.
+            import numpy as np
+
+            from .metadata import load_image
+
+            res = engine(np.asarray(load_image(Path(path), 1600)))
+        txts = getattr(res, "txts", None) or ()
+        scores = getattr(res, "scores", None) or ()
+        kept = []
+        for text, score in zip(txts, scores):
+            value = str(text).strip()
+            confidence = float(score) if score is not None else 0.0
+            if value and confidence >= config.OCR_MIN_SCORE:
+                kept.append((value, confidence))
+        if not kept:
+            return {"text": "", "line_count": 0, "mean_score": 0.0}
+        text = "\n".join(value for value, _ in kept)
+        return {"text": text, "line_count": len(kept),
+                "mean_score": round(sum(s for _, s in kept) / len(kept), 4)}
+    except Exception:
+        return {"text": "", "line_count": 0, "mean_score": 0.0}
+
+
+def pending_count(db) -> int:
+    return db.conn.execute(
+        "SELECT COUNT(*) FROM media m LEFT JOIN ocr_text o ON o.media_id=m.id "
+        "WHERE COALESCE(m.is_screen, 0)=1 AND o.media_id IS NULL"
+    ).fetchone()[0]
+
+
+def backfill(db, limit: int | None = None, progress=None) -> dict:
+    """OCR screen photos that have no ocr_text row yet; safe to call repeatedly."""
+    rows = db.conn.execute(
+        "SELECT m.id, m.path FROM media m LEFT JOIN ocr_text o ON o.media_id=m.id "
+        "WHERE COALESCE(m.is_screen, 0)=1 AND o.media_id IS NULL ORDER BY m.id"
+    ).fetchall()
+    if limit is not None:
+        rows = rows[:limit]
+    if not rows:
+        return {"available": is_available(), "processed": 0, "with_text": 0}
+    try:
+        get_engine()
+    except Exception as exc:  # optional dependency missing
+        return {"available": False, "processed": 0, "with_text": 0, "error": str(exc)}
+    processed = with_text = 0
+    for index, row in enumerate(rows, 1):
+        result = recognize(row["path"])
+        db.conn.execute(
+            "INSERT OR REPLACE INTO ocr_text(media_id, text, line_count, mean_score, ocr_at) "
+            "VALUES(?,?,?,?,?)",
+            (int(row["id"]), result["text"], result["line_count"], result["mean_score"],
+             datetime.now().isoformat(timespec="seconds")),
+        )
+        processed += 1
+        with_text += int(bool(result["text"]))
+        if index % 10 == 0:
+            db.commit()
+        if progress is not None:
+            try:
+                progress({"stage": "ocr", "done": processed, "total": len(rows),
+                          "with_text": with_text})
+            except Exception:
+                pass
+    db.commit()
+    return {"available": True, "processed": processed, "with_text": with_text}
+
+
+def _escape_like(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _snippet(text: str, terms: list[str], radius: int = 42) -> str:
+    lower = text.lower()
+    hits = [lower.find(t.lower()) for t in terms]
+    hits = [i for i in hits if i >= 0]
+    pos = min(hits) if hits else 0
+    start, end = max(0, pos - radius), min(len(text), pos + radius * 2)
+    piece = text[start:end].replace("\n", " ")
+    return ("…" if start > 0 else "") + piece + ("…" if end < len(text) else "")
+
+
+def search_ocr(db, query: str, top_k: int = 20) -> list[dict]:
+    """Substring search over OCR text; multiple whitespace-separated terms are AND-ed."""
+    terms = [t for t in (query or "").strip().split() if t]
+    if not terms:
+        return []
+    where = " AND ".join(["lower(o.text) LIKE ? ESCAPE '\\'"] * len(terms))
+    params = ["%" + _escape_like(t.lower()) + "%" for t in terms]
+    rows = db.conn.execute(
+        "SELECT m.id, m.path, m.taken_at, m.city, m.kind, o.text, o.mean_score, o.line_count "
+        "FROM ocr_text o JOIN media m ON m.id=o.media_id "
+        "WHERE COALESCE(m.is_screen, 0)=1 AND o.text != '' AND " + where,
+        params,
+    ).fetchall()
+    hits = []
+    for row in rows:
+        text = row["text"]
+        lower = text.lower()
+        counts = [lower.count(t.lower()) for t in terms]
+        if any(c <= 0 for c in counts):
+            continue
+        hits.append({
+            "id": int(row["id"]), "name": Path(row["path"]).name, "kind": row["kind"],
+            "taken_at": row["taken_at"], "city": row["city"],
+            "snippet": _snippet(text, terms), "match_count": sum(counts),
+            "mean_score": round(float(row["mean_score"] or 0.0), 4),
+            "line_count": int(row["line_count"] or 0),
+        })
+    hits.sort(key=lambda h: (-h["match_count"], -h["mean_score"], h["taken_at"] or ""))
+    return hits[:top_k]

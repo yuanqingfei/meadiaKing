@@ -29,6 +29,13 @@ CREATE TABLE IF NOT EXISTS vectors(
 );
 CREATE INDEX IF NOT EXISTS idx_vec_media ON vectors(media_id);
 CREATE TABLE IF NOT EXISTS kv(key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS ocr_text(
+    media_id INTEGER PRIMARY KEY REFERENCES media(id) ON DELETE CASCADE,
+    text TEXT NOT NULL DEFAULT '',
+    line_count INTEGER NOT NULL DEFAULT 0,
+    mean_score REAL,
+    ocr_at TEXT
+);
 """
 
 

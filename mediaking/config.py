@@ -30,3 +30,6 @@ VIDEO_MAX_FRAMES = 24
 # all 5 absent-topic queries fell below it, while most positive queries were above it.
 # Re-calibrate with eval/real_2014 when the model or score normalisation changes.
 LOW_CONFIDENCE_SCORE = float(os.environ.get("MEDIAKING_LOW_CONFIDENCE", "0.42"))
+
+# Local OCR (rapidocr, optional extra ``[ocr]``) only runs on screen/document photos.
+OCR_MIN_SCORE = float(os.environ.get("MEDIAKING_OCR_MIN_SCORE", "0.5"))

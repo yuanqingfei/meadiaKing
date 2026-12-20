@@ -18,6 +18,7 @@ from .metadata import (
     MediaMeta, file_mtime_dt, find_ffmpeg, have_ffmpeg, load_image, read_image_meta,
     read_video_meta,
 )
+from .ocr import backfill as ocr_backfill, pending_count as ocr_pending_count
 from .screen import ScreenDetector
 
 
@@ -99,6 +100,21 @@ def _backfill_screen(db: DB, detector: ScreenDetector) -> int:
     return len(mids)
 
 
+def _run_ocr(db: DB, stats: dict, emit: Callable[[dict], None]) -> None:
+    """OCR newly classified / previously unprocessed screen photos (optional extra)."""
+    pending = ocr_pending_count(db)
+    if not pending:
+        return
+    result = ocr_backfill(db, progress=emit)
+    stats["ocr_processed"] = result.get("processed", 0)
+    stats["ocr_with_text"] = result.get("with_text", 0)
+    if not result.get("available", True):
+        print("  ! OCR 未安装：屏幕/文档照片暂不能按文字搜索（pip install -e '.[ocr]'）", flush=True)
+    elif result.get("processed"):
+        print(f"  OCR {result['processed']} screen/document images, "
+              f"{result['with_text']} with text", flush=True)
+
+
 def index_folder(root: Path, db: DB, model_name: str = config.MODEL_NAME, batch_size: int = 16,
                  prune: bool = True, progress: Callable[[dict], None] | None = None) -> dict:
     """Index a folder incrementally.
@@ -132,7 +148,8 @@ def index_folder(root: Path, db: DB, model_name: str = config.MODEL_NAME, batch_
         todo.append((path, kind))
 
     stats = {"scanned": len(seen), "new_or_changed": len(todo), "photos": 0, "videos": 0,
-             "skipped": 0, "removed": 0, "excluded_screen": 0, "reclassified": 0}
+             "skipped": 0, "removed": 0, "excluded_screen": 0, "reclassified": 0,
+             "ocr_processed": 0, "ocr_with_text": 0}
     if prune:
         root_resolved = root.resolve()
         gone = []
@@ -150,7 +167,12 @@ def index_folder(root: Path, db: DB, model_name: str = config.MODEL_NAME, batch_
             stats["removed"] = len(gone)
     emit({"stage": "scan", "scanned": len(seen), "pending": len(todo), "removed": stats["removed"]})
     unscored = db.conn.execute("SELECT COUNT(*) FROM media WHERE screen_score IS NULL").fetchone()[0]
+    ocr_pending = ocr_pending_count(db)
+    if not todo and not unscored and not ocr_pending:
+        db.commit()
+        return stats
     if not todo and not unscored:
+        _run_ocr(db, stats, emit)
         db.commit()
         return stats
 
@@ -161,6 +183,7 @@ def index_folder(root: Path, db: DB, model_name: str = config.MODEL_NAME, batch_
         if stats["reclassified"]:
             print(f"  reclassified {stats['reclassified']} existing items (screen/document filter)", flush=True)
     if not todo:
+        _run_ocr(db, stats, emit)
         db.commit()
         return stats
     db.set_kv("model", model_name)
@@ -230,5 +253,6 @@ def index_folder(root: Path, db: DB, model_name: str = config.MODEL_NAME, batch_
         print(f"  videos {j}/{len(videos)}  ({time.time() - t0:.0f}s)", flush=True)
         emit({"stage": "videos", "done": j, "total": len(videos)})
 
+    _run_ocr(db, stats, emit)
     db.commit()
     return stats

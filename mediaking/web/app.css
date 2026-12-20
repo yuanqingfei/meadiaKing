@@ -348,6 +348,22 @@ a { color: inherit; }
 button.chip { cursor: pointer; transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease; }
 button.chip:hover { border-color: rgba(245, 176, 65, 0.65); background: #222b3c; color: var(--fg); }
 
+.ocr-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  padding: 4px 8px;
+  border-radius: 8px;
+  color: #b9c3d6;
+  font-size: 12.5px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.ocr-toggle:hover { background: rgba(255, 255, 255, 0.05); color: var(--fg); }
+.ocr-toggle input { width: 15px; height: 15px; accent-color: var(--accent); cursor: pointer; }
+
 .chips {
   display: flex;
   flex-wrap: wrap;
@@ -486,6 +502,55 @@ button.chip:hover { border-color: rgba(245, 176, 65, 0.65); background: #222b3c;
   gap: 15px;
   margin-top: 16px;
 }
+
+.ocr-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 12px;
+  margin-top: 16px;
+}
+
+.ocr-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 10px;
+  border: 1px solid var(--line-soft);
+  border-radius: 14px;
+  background: #161b26;
+  text-decoration: none;
+  transition: transform 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.ocr-card:hover {
+  transform: translateY(-2px);
+  border-color: #3a4760;
+  box-shadow: 0 14px 30px rgba(0, 0, 0, 0.28);
+}
+
+.ocr-card img {
+  flex: 0 0 100px;
+  width: 100px;
+  height: 75px;
+  object-fit: cover;
+  border-radius: 8px;
+  background: #0a0d13;
+}
+
+.ocr-card-body { min-width: 0; }
+
+.ocr-snippet {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  color: #dae1ef;
+  font-size: 13px;
+  line-height: 1.65;
+  word-break: break-word;
+}
+
+.ocr-meta { margin-top: 6px; color: var(--muted); font-size: 11.5px; line-height: 1.55; }
 
 .card {
   overflow: hidden;
@@ -833,6 +898,8 @@ progress::-moz-progress-bar { background: linear-gradient(90deg, var(--accent), 
   .card-meta { font-size: 11px; flex-direction: column; gap: 0; }
   .card-meta span:last-child { white-space: normal; }
   .chips { justify-content: flex-start; }
+  .ocr-toggle { margin-left: 0; }
+  .ocr-grid { grid-template-columns: 1fr; }
   .welcome { margin-top: 24px; }
   .dialog-inner { padding: 19px 17px 18px; }
   .dialog { width: calc(100vw - 18px); max-height: 90vh; }

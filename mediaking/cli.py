@@ -101,6 +101,19 @@ def cmd_memories(args):
         print(f"→ {args.html}")
 
 
+def cmd_search_text(args):
+    from .ocr import search_ocr
+
+    db = _db(args)
+    hits = search_ocr(db, args.query, top_k=args.top)
+    if not hits:
+        print("没有找到图片文字匹配（OCR 是否已建立？运行一次 index 即可补上）")
+    for h in hits:
+        when = (h.get("taken_at") or "?").replace("T", " ")[:16]
+        print(f"  {when}  {(h.get('city') or '-'):<6}  {h['name']}  ×{h['match_count']}")
+        print("    " + h["snippet"])
+
+
 def cmd_recap(args):
     from .memories import Memories
     from .recap import render_recap
@@ -153,6 +166,11 @@ def main(argv=None):
     s.add_argument("--html", help="write an HTML result page")
     s.add_argument("--now", help="pretend current time (ISO), for relative dates in tests")
     s.set_defaults(func=cmd_search)
+
+    s = sub.add_parser("search-text", help="search OCR text found in screen/document photos")
+    s.add_argument("query")
+    s.add_argument("--top", type=int, default=20)
+    s.set_defaults(func=cmd_search_text)
 
     s = sub.add_parser("memories", help="events, trips and yearly stories")
     s.add_argument("--year", type=int)

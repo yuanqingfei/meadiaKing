@@ -259,3 +259,37 @@ def test_http_ui_stats_search_and_thumbnail(monkeypatch, tmp_path):
         server.shutdown()
         server.server_close()
         thread.join(timeout=3)
+
+
+def test_http_search_text(monkeypatch, tmp_path):
+    _isolate(monkeypatch)
+    db_path = tmp_path / "index.db"
+    db = DB(db_path)
+    db.upsert_media(
+        dict(path=str(tmp_path / "receipt.jpg"), kind="photo", mtime=1.0, size=1,
+             taken_at="2014-05-24T14:00:00", time_source="exif", lat=None, lon=None,
+             city=None, city_en=None, country=None, width=100, height=80,
+             duration=None, camera=None, is_screen=1, screen_score=0.04), [])
+    mid = db.conn.execute("SELECT id FROM media").fetchone()[0]
+    db.conn.execute("INSERT INTO ocr_text(media_id,text,line_count,mean_score) VALUES(?,?,?,?)",
+                    (mid, "发票号码 12345\n金额 100.00", 2, 0.93))
+    db.commit()
+    db.conn.close()
+
+    service = MediaService(db_path=db_path)
+    server, thread, base = _start_server(service)
+    try:
+        req = urllib.request.Request(
+            base + "/api/search-text",
+            data=json.dumps({"query": "发票 12345", "top_k": 5}).encode("utf-8"),
+            headers={"Content-Type": "application/json"}, method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            result = json.load(resp)
+        assert result["count"] == 1
+        assert result["hits"][0]["name"] == "receipt.jpg"
+        assert "发票号码" in result["hits"][0]["snippet"]
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=3)

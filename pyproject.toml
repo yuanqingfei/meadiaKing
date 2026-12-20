@@ -22,6 +22,7 @@ demo = ["piexif>=1.1"]
 dev = ["pytest>=8", "piexif>=1.1"]
 build = ["pyinstaller>=6.0"]
 onnx = ["onnxruntime>=1.20", "onnx>=1.16"]
+ocr = ["rapidocr>=3.0"]
 
 [project.scripts]
 mediaking = "mediaking.cli:main"

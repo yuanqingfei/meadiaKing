@@ -117,3 +117,13 @@ star 数/活跃度取自 2026-12-20 的 GitHub API；许可证以仓库为准，
 
 下一步（已排定）：屏幕过滤与量化后端解耦/分别校准后，再做 OCR 截图文字索引；
 `20150220 Camera` 与 32 个分歧样本保留为第二回归集。
+
+## 2026-12-20 OCR 文本索引（已落地第一版）
+
+- `pip install -e ".[ocr]"` 可选依赖：RapidOCR（PP-OCRv6 ONNX，中文）；
+- 新表 `ocr_text(media_id, text, line_count, mean_score, ocr_at)`，只对 `is_screen=1` 媒体运行；
+- `index_folder` 自动补齐尚未 OCR 的屏幕照片（新增/旧库均可），进度事件 stage=`ocr`；
+- `mediaking search-text "发票 12345"` / `POST /api/search-text` / Web「也搜图片文字」独立结果区；
+- 低置信度行（<0.5，可调）丢弃；没有文字/识别失败也记一行空文本，避免反复重试；
+- 实测 3 张 2014 屏幕照片（14.7 s）可识别姓名、号码、城市等；161 张旧库全量重识别仍是待跑的长任务。
+- 尚未做 FTS5/向量召回 OCR 结果；当前是多词 AND 的 `LIKE` 子串搜索（小库够用）。

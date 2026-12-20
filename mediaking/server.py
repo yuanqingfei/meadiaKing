@@ -147,7 +147,7 @@ class MediaKingRequestHandler(BaseHTTPRequestHandler):
             self._guard_host()
             self._guard_origin()
             path = urlsplit(self.path).path
-            if path not in ("/api/search", "/api/index", "/api/shutdown"):
+            if path not in ("/api/search", "/api/search-text", "/api/index", "/api/shutdown"):
                 raise ServiceError("not_found", "接口不存在", 404)
             body = self._read_json()
             service: MediaService = self.server.service
@@ -157,6 +157,12 @@ class MediaKingRequestHandler(BaseHTTPRequestHandler):
                     top_k=body.get("top_k", body.get("top", 20)),
                     min_score=body.get("min_score"),
                     now=body.get("now"),
+                )
+                self._send_json(200, result)
+            elif path == "/api/search-text":
+                result = service.search_text(
+                    query=body.get("query", body.get("q", "")),
+                    top_k=body.get("top_k", body.get("top", 20)),
                 )
                 self._send_json(200, result)
             elif path == "/api/index":

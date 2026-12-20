@@ -160,6 +160,21 @@ mediaking --db new.db index <folder>           # ONNX 向量需重建索引，�
 
 模型目录默认 `~/.mediaking/models/onnx`，可用 `MEDIAKING_ONNX_DIR` 修改。切换后端后必须重建向量索引。
 
+### OCR：搜索屏幕/文档照片里的文字
+
+屏幕/文档照片不进入普通照片搜索，但可以用本机 RapidOCR 识别文字，作为独立的“图片文字”索引：
+
+```bash
+pip install -e ".[ocr]"
+mediaking --db <db> index <相册目录>          # 新分类的屏幕照片会自动 OCR；旧库会补齐
+mediaking --db <db> search-text "发票 12345"   # 多个词是 AND；CLI 不需要加载视觉模型
+```
+
+Web 搜索框右侧勾选「也搜图片文字」会显示单独的 OCR 结果区（片段 + 缩略图），不会把截图混进
+普通照片结果。OCR 仅对 `is_screen=1` 的媒体运行，置信度低于 `MEDIAKING_OCR_MIN_SCORE`（默认 0.5）
+的文本行会被丢弃；未安装 `rapidocr` 时索引照常工作，只是没有文字搜索。图片文件不被上传，
+识别文本保存在本机 `ocr_text` 表。
+
 ## 原型的局限 & 下一步
 
 - **移动端**：目前是桌面 Python 原型。上手机可将 Chinese-CLIP 导出为 Core ML / TFLite（图像塔约 85M 参数，可量化到 INT8），在充电时后台建索引。

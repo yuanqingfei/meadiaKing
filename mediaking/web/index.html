@@ -72,6 +72,9 @@
           <button type="button" class="chip example" data-query="红色的花">红色的花</button>
           <button type="button" class="chip example" data-query="聚餐">聚餐</button>
           <button type="button" class="chip example" data-query="坐船的照片">坐船的照片</button>
+          <label class="ocr-toggle" title="只在屏幕/文档照片的识别文字里搜索">
+            <input type="checkbox" id="includeText"> 也搜图片文字
+          </label>
         </div>
       </section>
 
@@ -121,6 +124,20 @@
           <span class="muted">试试更短的内容词，或者去掉时间、地点限制。</span>
         </div>
         <div id="results" class="grid"></div>
+      </section>
+
+      <section id="ocrSection" class="results-section" hidden aria-live="polite">
+        <div class="section-head">
+          <div>
+            <h2>图片文字匹配</h2>
+            <p id="ocrMeta" class="muted"></p>
+          </div>
+        </div>
+        <div id="noOcrResults" class="no-results" hidden>
+          <strong>没有找到图片文字匹配</strong>
+          <span class="muted">只会搜索屏幕/文档照片的本地 OCR 文字；可以先在「相册与索引」里重新索引以生成文字。</span>
+        </div>
+        <div id="ocrResults" class="ocr-grid"></div>
       </section>
     </main>
 

@@ -19,7 +19,7 @@ from .metadata import video_capabilities
 from .search import Hit, Library
 
 _STAT_KEYS = ("scanned", "new_or_changed", "photos", "videos", "skipped", "removed",
-              "excluded_screen", "reclassified")
+              "excluded_screen", "reclassified", "ocr_processed", "ocr_with_text")
 
 
 class MediaEngine:
@@ -84,6 +84,9 @@ class MediaEngine:
                 f"SELECT city, COUNT(*) AS n FROM media WHERE city IS NOT NULL AND {visible} "
                 "GROUP BY city ORDER BY n DESC LIMIT 20")]
             last_indexed = conn.execute("SELECT MAX(indexed_at) FROM media").fetchone()[0]
+            ocr_indexed = conn.execute("SELECT COUNT(*) FROM ocr_text").fetchone()[0]
+            ocr_with_text = conn.execute(
+                "SELECT COUNT(*) FROM ocr_text WHERE text != ''").fetchone()[0]
             try:
                 folders = json.loads(db.get_kv("indexed_folders") or "[]")
             except (TypeError, ValueError):
@@ -96,6 +99,8 @@ class MediaEngine:
                 "photos": kinds.get("photo", 0),
                 "videos": kinds.get("video", 0),
                 "excluded_screen": excluded_screen,
+                "ocr_indexed": ocr_indexed,
+                "ocr_with_text": ocr_with_text,
                 "geotagged": geo,
                 "vectors": vectors,
                 "range": {"min": lo, "max": hi} if lo else None,
@@ -104,6 +109,16 @@ class MediaEngine:
                 "folders": folders if isinstance(folders, list) else [],
                 "capabilities": video_capabilities(),
             }
+        finally:
+            db.conn.close()
+
+    def search_text(self, query: str, top_k: int = 20) -> list[dict]:
+        """Search the local OCR text index of screen/document photos."""
+        from .ocr import search_ocr
+
+        db = DB(self.db_path)
+        try:
+            return search_ocr(db, query, top_k=top_k)
         finally:
             db.conn.close()
 
