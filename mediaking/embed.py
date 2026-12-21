@@ -6,6 +6,8 @@ import warnings
 
 import numpy as np
 
+from . import config
+
 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 warnings.filterwarnings("ignore", category=FutureWarning)
 
@@ -68,9 +70,9 @@ _cached: dict[str, object] = {}
 
 def get_embedder(model_name: str):
     """Return a cached embedder; MEDIAKING_BACKEND=onnx selects the ONNX Runtime backend."""
-    backend = os.environ.get("MEDIAKING_BACKEND", "torch").strip().lower()
+    backend = os.environ.get("MEDIAKING_BACKEND", config.EMBED_BACKEND).strip().lower()
     if backend in ("onnx", "onnxruntime"):
-        variant = (os.environ.get("MEDIAKING_ONNX_VARIANT") or "int8").strip().lower()
+        variant = (os.environ.get("MEDIAKING_ONNX_VARIANT") or config.ONNX_VARIANT).strip().lower()
         key = f"onnx:{variant}:{model_name}"
         if key not in _cached:
             from .embed_onnx import OnnxEmbedder

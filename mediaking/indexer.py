@@ -108,6 +108,10 @@ def _run_ocr(db: DB, stats: dict, emit: Callable[[dict], None]) -> None:
     pending = ocr_pending_count(db)
     if not pending:
         return
+    if not config.AUTO_OCR:
+        print(f"  OCR skipped for {pending} pending screen/document images "
+              "(MEDIAKING_AUTO_OCR=0); rerun index later to OCR them", flush=True)
+        return
     result = ocr_backfill(db, progress=emit)
     stats["ocr_processed"] = result.get("processed", 0)
     stats["ocr_with_text"] = result.get("with_text", 0)
@@ -118,7 +122,7 @@ def _run_ocr(db: DB, stats: dict, emit: Callable[[dict], None]) -> None:
               f"{result['with_text']} with text", flush=True)
 
 
-def index_folder(root: Path, db: DB, model_name: str = config.MODEL_NAME, batch_size: int = 16,
+def index_folder(root: Path, db: DB, model_name: str = config.MODEL_NAME, batch_size: int = 32,
                  prune: bool = True, progress: Callable[[dict], None] | None = None) -> dict:
     """Index a folder incrementally.
 

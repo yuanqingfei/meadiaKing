@@ -116,3 +116,19 @@ def test_engine_ocr_search_uses_query_parser_filters_and_token_fallback(tmp_path
     more.commit()
     more.conn.close()
     assert engine.search_text("量子力学教科书", top_k=5) == []
+
+
+def test_auto_ocr_can_be_disabled_for_first_large_library_pass(monkeypatch, tmp_path):
+    from mediaking import indexer
+
+    db = DB(tmp_path / "index.db")
+    _add(db, "screen.jpg", 1)
+    db.commit()
+    monkeypatch.setattr(indexer.config, "AUTO_OCR", False)
+    monkeypatch.setattr(indexer, "ocr_backfill",
+                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("OCR should be skipped")))
+    stats = {}
+    indexer._run_ocr(db, stats, lambda event: None)
+    assert "ocr_processed" not in stats
+    assert ocr.pending_count(db) == 1
+    db.conn.close()

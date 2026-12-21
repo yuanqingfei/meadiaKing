@@ -169,11 +169,15 @@ LibrePhotos 的 ONNX Runtime + 按需模型、digiKam 的挑片/去重等）。
 pip install -e ".[onnx]"
 python scripts/export_onnx.py                  # 生成 image_fp32 + text_fp32 + int8 模型
 $env:MEDIAKING_BACKEND = "onnx"                # 或 MEDIAKING_BACKEND=onnx
-$env:MEDIAKING_ONNX_VARIANT = "int8"           # 或 fp32
-mediaking --db new.db index <folder>           # ONNX 向量需重建索引，不要混用旧库
+$env:MEDIAKING_ONNX_VARIANT = "fp32"           # ONNX 默认就是 fp32；int8 仍为实验项
+mediaking --db new.db index <folder>           # ONNX 建议用新库重建索引
 ```
 
 模型目录默认 `~/.mediaking/models/onnx`，可用 `MEDIAKING_ONNX_DIR` 修改。切换后端后必须重建向量索引。
+
+**大库首轮索引**：默认批量已从 16 调到 32；如果已导出 ONNX fp32 模型，可再设上面两个 ONNX
+环境变量。第一次跑大库时还可以临时设置 `MEDIAKING_AUTO_OCR=0`，跳过屏幕/文档照片的自动 OCR
+（否则几千张截图会额外耗时数小时）；之后去掉这个变量再运行一次 `index`，只会补 OCR，不会重嵌照片。
 
 ### OCR：搜索屏幕/文档照片里的文字
 

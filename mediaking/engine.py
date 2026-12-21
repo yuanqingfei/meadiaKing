@@ -189,7 +189,7 @@ class MediaEngine:
 
     # ------------------------------------------------------------------ write API
     def index(self, folders: Iterable[str | Path], *, model_name: str | None = None,
-              batch_size: int = 16, progress: Callable[[dict], None] | None = None) -> dict:
+        batch_size: int = 32, progress: Callable[[dict], None] | None = None) -> dict:
         """Run a full/incremental index over one or more folders.
 
         Returns ``{"folders": {resolved_path: stats}, "totals": {...}}``.

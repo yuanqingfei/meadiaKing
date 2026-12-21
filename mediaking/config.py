@@ -16,7 +16,9 @@ MODEL_NAME = os.environ.get("MEDIAKING_MODEL", "OFA-Sys/chinese-clip-vit-base-pa
 # scripts/export_onnx.py). Switching backend requires rebuilding the vector index.
 EMBED_BACKEND = os.environ.get("MEDIAKING_BACKEND", "torch").strip().lower()
 ONNX_DIR = Path(os.environ.get("MEDIAKING_ONNX_DIR", str(HOME / "models" / "onnx"))).expanduser()
-ONNX_VARIANT = os.environ.get("MEDIAKING_ONNX_VARIANT", "int8").strip().lower()
+# fp32 is the default when ONNX is enabled: exact PyTorch parity and safe screen
+# filtering. INT8 is faster/smaller but its screen-gate thresholds are still experimental.
+ONNX_VARIANT = os.environ.get("MEDIAKING_ONNX_VARIANT", "fp32").strip().lower()
 
 IMAGE_EXT = {".jpg", ".jpeg", ".png", ".heic", ".heif", ".webp", ".bmp", ".tif", ".tiff"}
 VIDEO_EXT = {".mp4", ".mov", ".m4v", ".avi", ".mkv", ".3gp", ".webm"}
@@ -35,3 +37,7 @@ LOW_CONFIDENCE_SCORE = float(os.environ.get("MEDIAKING_LOW_CONFIDENCE", "0.42"))
 
 # Local OCR (rapidocr, optional extra ``[ocr]``) only runs on screen/document photos.
 OCR_MIN_SCORE = float(os.environ.get("MEDIAKING_OCR_MIN_SCORE", "0.5"))
+# Set MEDIAKING_AUTO_OCR=0 for a first pass on very large libraries; a later index with
+# the default (on) fills the pending screen/document OCR text without re-embedding media.
+AUTO_OCR = os.environ.get("MEDIAKING_AUTO_OCR", "1").strip().lower() not in (
+    "0", "false", "off", "no", "")
