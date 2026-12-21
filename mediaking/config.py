@@ -20,6 +20,8 @@ ONNX_VARIANT = os.environ.get("MEDIAKING_ONNX_VARIANT", "int8").strip().lower()
 
 IMAGE_EXT = {".jpg", ".jpeg", ".png", ".heic", ".heif", ".webp", ".bmp", ".tif", ".tiff"}
 VIDEO_EXT = {".mp4", ".mov", ".m4v", ".avi", ".mkv", ".3gp", ".webm"}
+AUDIO_EXT = {".mp3", ".m4a", ".aac", ".wav", ".flac", ".ogg", ".oga", ".opus",
+             ".wma", ".aif", ".aiff", ".amr"}
 
 # Video sampling: one frame every N seconds, capped.
 VIDEO_MIN_INTERVAL = 3.0

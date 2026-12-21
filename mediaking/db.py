@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS media(
     lat REAL, lon REAL,
     city TEXT, city_en TEXT, country TEXT,
     width INTEGER, height INTEGER, duration REAL, camera TEXT,
+    title TEXT, artist TEXT, album TEXT,
     indexed_at TEXT,
     is_screen INTEGER NOT NULL DEFAULT 0,   -- screen/document photo excluded from search
     screen_score REAL                         -- CLIP zero-shot score used for the decision
@@ -56,6 +57,9 @@ class DB:
             self.conn.execute("ALTER TABLE media ADD COLUMN is_screen INTEGER NOT NULL DEFAULT 0")
         if "screen_score" not in cols:
             self.conn.execute("ALTER TABLE media ADD COLUMN screen_score REAL")
+        for col in ("title", "artist", "album"):
+            if col not in cols:
+                self.conn.execute(f"ALTER TABLE media ADD COLUMN {col} TEXT")
         self.conn.commit()
 
     # ---------------------------------------------------------------- kv

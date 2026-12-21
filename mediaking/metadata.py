@@ -31,6 +31,9 @@ class MediaMeta:
     height: int | None = None
     duration: float | None = None
     camera: str | None = None
+    title: str | None = None
+    artist: str | None = None
+    album: str | None = None
 
 
 _EXIF_IFD = 0x8769
@@ -244,6 +247,9 @@ def _apply_video_probe(meta: MediaMeta, info: dict) -> MediaMeta:
         if m:
             meta.lat, meta.lon = float(m.group(1)), float(m.group(2))
     meta.camera = tags.get("com.apple.quicktime.model") or tags.get("model")
+    meta.title = tags.get("title") or None
+    meta.artist = tags.get("artist") or tags.get("album_artist") or None
+    meta.album = tags.get("album") or None
     return meta
 
 
@@ -271,6 +277,14 @@ def read_video_meta(path: Path) -> MediaMeta:
     if info is None:
         return meta
     return _apply_video_probe(meta, info)
+
+
+def read_audio_meta(path: Path) -> MediaMeta:
+    """Probe an audio file with ffprobe/ffmpeg and read duration / time / ID3-like tags."""
+    meta = read_video_meta(path)
+    if meta.time_source == "video":
+        meta.time_source = "audio"
+    return meta
 
 
 def file_mtime_dt(path: Path) -> datetime:

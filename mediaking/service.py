@@ -117,6 +117,9 @@ class MediaService:
                 "width": rec.get("width"),
                 "height": rec.get("height"),
                 "duration": rec.get("duration"),
+                "title": rec.get("title"),
+                "artist": rec.get("artist"),
+                "album": rec.get("album"),
                 "score": round(float(h.score), 4) if h.score is not None else None,
                 "best_t": round(float(h.best_t), 2) if h.best_t is not None else None,
             })

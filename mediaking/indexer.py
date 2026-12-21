@@ -16,7 +16,7 @@ from .embed import get_embedder
 from .geo import Gazetteer
 from .metadata import (
     MediaMeta, file_mtime_dt, find_ffmpeg, have_ffmpeg, load_image, read_image_meta,
-    read_video_meta,
+    read_audio_meta, read_video_meta,
 )
 from .ocr import backfill as ocr_backfill, pending_count as ocr_pending_count
 from .screen import ScreenDetector
@@ -33,6 +33,8 @@ def iter_media(root: Path):
                 yield Path(dirpath) / fn, "photo"
             elif ext in config.VIDEO_EXT:
                 yield Path(dirpath) / fn, "video"
+            elif ext in config.AUDIO_EXT:
+                yield Path(dirpath) / fn, "audio"
 
 
 def _record(path: Path, kind: str, meta: MediaMeta, gaz: Gazetteer) -> dict:
@@ -48,6 +50,7 @@ def _record(path: Path, kind: str, meta: MediaMeta, gaz: Gazetteer) -> dict:
         taken_at=meta.taken_at.isoformat(timespec="seconds"), time_source=meta.time_source,
         lat=meta.lat, lon=meta.lon, city=city, city_en=city_en, country=country,
         width=meta.width, height=meta.height, duration=meta.duration, camera=meta.camera,
+        title=meta.title, artist=meta.artist, album=meta.album,
     )
 
 
@@ -147,7 +150,7 @@ def index_folder(root: Path, db: DB, model_name: str = config.MODEL_NAME, batch_
             continue
         todo.append((path, kind))
 
-    stats = {"scanned": len(seen), "new_or_changed": len(todo), "photos": 0, "videos": 0,
+    stats = {"scanned": len(seen), "new_or_changed": len(todo), "photos": 0, "videos": 0, "audios": 0,
              "skipped": 0, "removed": 0, "excluded_screen": 0, "reclassified": 0,
              "ocr_processed": 0, "ocr_with_text": 0}
     if prune:
@@ -176,12 +179,16 @@ def index_folder(root: Path, db: DB, model_name: str = config.MODEL_NAME, batch_
         db.commit()
         return stats
 
-    emb = get_embedder(model_name)
-    detector = ScreenDetector(emb)
-    if unscored:
-        stats["reclassified"] = _backfill_screen(db, detector)
-        if stats["reclassified"]:
-            print(f"  reclassified {stats['reclassified']} existing items (screen/document filter)", flush=True)
+    # Audio needs only ffmpeg metadata, not the CLIP model. Avoid loading the model
+    # for an audio-only import (or when the only pending work is OCR/filter backfill).
+    emb = detector = None
+    if unscored or any(kind != "audio" for _, kind in todo):
+        emb = get_embedder(model_name)
+        detector = ScreenDetector(emb)
+        if unscored:
+            stats["reclassified"] = _backfill_screen(db, detector)
+            if stats["reclassified"]:
+                print(f"  reclassified {stats['reclassified']} existing items (screen/document filter)", flush=True)
     if not todo:
         _run_ocr(db, stats, emit)
         db.commit()
@@ -192,6 +199,7 @@ def index_folder(root: Path, db: DB, model_name: str = config.MODEL_NAME, batch_
 
     photos = [p for p, k in todo if k == "photo"]
     videos = [p for p, k in todo if k == "video"]
+    audios = [p for p, k in todo if k == "audio"]
     if videos and not ffmpeg_ok:
         print("  ! 未找到 ffmpeg：视频会被跳过。请安装 FFmpeg，或安装 imageio-ffmpeg 后重试。", flush=True)
 
@@ -252,6 +260,19 @@ def index_folder(root: Path, db: DB, model_name: str = config.MODEL_NAME, batch_
             stats["skipped"] += 1
         print(f"  videos {j}/{len(videos)}  ({time.time() - t0:.0f}s)", flush=True)
         emit({"stage": "videos", "done": j, "total": len(videos)})
+
+    for k, p in enumerate(audios, 1):
+        try:
+            meta = read_audio_meta(p)
+            rec = _record(p, "audio", meta, gaz)
+            db.upsert_media(rec, [])
+            stats["audios"] += 1
+            db.commit()
+        except Exception as e:
+            print(f"  ! skip {p.name}: {e}")
+            stats["skipped"] += 1
+        print(f"  audios {k}/{len(audios)}  ({time.time() - t0:.0f}s)", flush=True)
+        emit({"stage": "audio", "done": k, "total": len(audios)})
 
     _run_ocr(db, stats, emit)
     db.commit()

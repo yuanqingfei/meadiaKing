@@ -135,7 +135,8 @@ class Memories:
 
     # ------------------------------------------------------------ events
     def _build_events(self) -> list[Event]:
-        media = [m for m in self.lib.media if m["taken_at"]]
+        media = [m for m in self.lib.media
+                 if m["taken_at"] and m.get("kind") in ("photo", "video")]
         media.sort(key=lambda m: m["taken_at"])
         groups: list[list[dict]] = []
         last_geo = None
@@ -195,6 +196,8 @@ class Memories:
     def _infer_home(self) -> str | None:
         days: dict[str, set] = {}
         for m in self.lib.media:
+            if m.get("kind") not in ("photo", "video"):
+                continue
             if m["city"] and m["taken_at"]:
                 days.setdefault(m["city"], set()).add(m["taken_at"].date())
         if not days:
@@ -245,6 +248,8 @@ class Memories:
         today = today or datetime.now()
         out: dict[int, list[dict]] = {}
         for m in self.lib.media:
+            if m.get("kind") not in ("photo", "video"):
+                continue
             t = m["taken_at"]
             if not t or t.year >= today.year:
                 continue

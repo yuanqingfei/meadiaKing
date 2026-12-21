@@ -18,7 +18,7 @@ from .indexer import index_folder
 from .metadata import video_capabilities
 from .search import Hit, Library
 
-_STAT_KEYS = ("scanned", "new_or_changed", "photos", "videos", "skipped", "removed",
+_STAT_KEYS = ("scanned", "new_or_changed", "photos", "videos", "audios", "skipped", "removed",
               "excluded_screen", "reclassified", "ocr_processed", "ocr_with_text")
 
 
@@ -98,6 +98,7 @@ class MediaEngine:
                 "total": total,
                 "photos": kinds.get("photo", 0),
                 "videos": kinds.get("video", 0),
+                "audios": kinds.get("audio", 0),
                 "excluded_screen": excluded_screen,
                 "ocr_indexed": ocr_indexed,
                 "ocr_with_text": ocr_with_text,

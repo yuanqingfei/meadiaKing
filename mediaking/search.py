@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
 
 import numpy as np
 
@@ -70,15 +71,30 @@ class Library:
         if not q.semantic:
             cands.sort(key=lambda m: m["taken_at"] or datetime.min)
             return q, [Hit(m) for m in cands[:top_k]]
-        qvec = self.text_vector(semantic_prompts(q.semantic))
-        scores = self.media_scores(qvec, {m["id"] for m in cands})
-        hits = [Hit(self.by_id[mid], sc, t) for mid, (sc, t) in scores.items()]
-        hits.sort(key=lambda h: h.score, reverse=True)
+        hits: list[Hit] = []
+        if q.kind != "audio":
+            qvec = self.text_vector(semantic_prompts(q.semantic))
+            scores = self.media_scores(qvec, {m["id"] for m in cands})
+            hits = [Hit(self.by_id[mid], sc, t) for mid, (sc, t) in scores.items()]
+            hits.sort(key=lambda h: h.score, reverse=True)
         if hits and min_score is not None:
             # An explicit absolute threshold is respected, but the default is "return the full
             # ranking". The old automatic `top1 - 0.06` cut-off silently hid relevant photos
             # (e.g. 10 relevant restaurant photos were cut down to 5 on the real album).
             hits = [h for h in hits if h.score >= min_score]
+        # Audio has no CLIP image vector. It is still searchable by filename and tags
+        # (title / artist / album) when the query has content words.
+        if min_score is None:
+            terms = [t.lower() for t in q.semantic.split() if t]
+            seen = {h.rec["id"] for h in hits}
+            for m in cands:
+                if m.get("kind") != "audio" or m["id"] in seen:
+                    continue
+                hay = " ".join(str(x or "") for x in (
+                    Path(m["path"]).name, m.get("title"), m.get("artist"), m.get("album")
+                )).lower()
+                if terms and all(term in hay for term in terms):
+                    hits.append(Hit(m))
         return q, hits[:top_k]
 
 
@@ -94,7 +110,7 @@ def search_confidence(q: Query, hits: list[Hit]) -> dict | None:
     threshold = config.LOW_CONFIDENCE_SCORE
     if not hits:
         return {"level": "none", "top_score": None, "threshold": threshold,
-                "message": "没有找到匹配的照片或视频"}
+                "message": "没有找到匹配的媒体"}
     top = float(hits[0].score) if hits[0].score is not None else None
     if top is not None and top < threshold:
         return {"level": "low", "top_score": round(top, 4), "threshold": threshold,

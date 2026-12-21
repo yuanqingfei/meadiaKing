@@ -35,6 +35,10 @@
           <span class="stat-label">视频</span>
           <strong id="statVideos">—</strong>
         </div>
+        <div class="stat-card">
+          <span class="stat-label">音频</span>
+          <strong id="statAudios">—</strong>
+        </div>
         <div class="stat-card stat-card-wide">
           <span class="stat-label">时间范围</span>
           <strong id="statRange" class="stat-small">—</strong>
@@ -52,11 +56,11 @@
 
       <section class="search-card" id="searchCard" aria-label="搜索">
         <form id="searchForm" class="search-form" autocomplete="off">
-          <label class="visually-hidden" for="query">搜索照片和视频</label>
+          <label class="visually-hidden" for="query">搜索照片、视频和音频</label>
           <div class="search-box">
             <span class="search-icon" aria-hidden="true">⌕</span>
             <input id="query" name="query" type="search" maxlength="200"
-                   placeholder="用一句话描述想找的照片，例如：三年前在杭州吃火锅"
+                   placeholder="用一句话描述想找的照片、视频或音频，例如：三年前在杭州吃火锅"
                    enterkeyhint="search">
             <select id="topK" aria-label="最多返回条数">
               <option value="20" selected>20 条</option>
@@ -80,8 +84,8 @@
 
       <section id="emptyState" class="empty-state" hidden>
         <div class="empty-mark" aria-hidden="true">＋</div>
-        <h2>还没有索引照片</h2>
-        <p>选择一个本机的照片文件夹，MediaKing 会在本机建立索引。之后就可以用一句话搜索照片和视频了。</p>
+        <h2>还没有索引媒体</h2>
+        <p>选择一个本机的媒体文件夹，MediaKing 会递归扫描其中的照片、视频和音频并在本机建立索引。</p>
         <button class="btn btn-primary" id="emptyIndexBtn" type="button">选择文件夹开始</button>
       </section>
 
@@ -120,7 +124,7 @@
           <span id="confidenceText"></span>
         </div>
         <div id="noResults" class="no-results" hidden>
-          <strong>没有找到匹配的照片或视频</strong>
+          <strong>没有找到匹配的媒体</strong>
           <span class="muted">试试更短的内容词，或者去掉时间、地点限制。</span>
         </div>
         <div id="results" class="grid"></div>
@@ -153,7 +157,7 @@
       <header class="dialog-head">
         <div>
           <h2 id="indexTitle">相册与索引</h2>
-          <p class="muted">添加本机的照片或视频文件夹。再次点击即可只处理新增或变更的文件。</p>
+          <p class="muted">添加一个媒体文件夹即可递归扫描所有子文件夹（照片、视频、音频）。再次点击只处理新增或变更的文件。</p>
         </div>
         <button type="button" class="icon-btn" id="closeIndexBtn" aria-label="关闭">✕</button>
       </header>

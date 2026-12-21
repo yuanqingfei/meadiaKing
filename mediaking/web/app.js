@@ -98,6 +98,7 @@
     const has = stats.total > 0;
     $id("statPhotos").textContent = has ? String(stats.photos) : "0";
     $id("statVideos").textContent = has ? String(stats.videos) : "0";
+    $id("statAudios").textContent = has ? String(stats.audios || 0) : "0";
     $id("statRange").textContent = stats.range ? fmtMonthRange(stats.range) : "—";
     $id("statGeo").textContent = has ? `${stats.geotagged} / ${stats.total}` : "—";
     $id("statModel").textContent = stats.model ? shortModel(stats.model) : "—";
@@ -174,7 +175,7 @@
     link.href = `/api/media/${hit.id}`;
     link.target = "_blank";
     link.rel = "noopener";
-    link.title = "打开原图 / 原视频";
+    link.title = hit.kind === "audio" ? "打开音频" : "打开原图 / 原视频";
     link.setAttribute("aria-label", `打开 ${hit.name}`);
     link.addEventListener("click", (ev) => {
       if (ev.defaultPrevented || ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
@@ -182,19 +183,27 @@
       openGallery("results", index);
     });
 
-    const img = document.createElement("img");
-    img.loading = "lazy";
-    img.decoding = "async";
-    img.alt = "";
-    img.width = 480;
-    img.height = 360;
-    let thumb = `/api/thumb/${hit.id}?size=480`;
-    if (hit.kind === "video" && hit.best_t !== null && hit.best_t !== undefined) {
-      thumb += `&t=${encodeURIComponent(hit.best_t)}`;
+    if (hit.kind === "audio") {
+      const audioThumb = document.createElement("div");
+      audioThumb.className = "audio-thumb";
+      audioThumb.setAttribute("aria-hidden", "true");
+      audioThumb.textContent = "♪";
+      link.appendChild(audioThumb);
+    } else {
+      const img = document.createElement("img");
+      img.loading = "lazy";
+      img.decoding = "async";
+      img.alt = "";
+      img.width = 480;
+      img.height = 360;
+      let thumb = `/api/thumb/${hit.id}?size=480`;
+      if (hit.kind === "video" && hit.best_t !== null && hit.best_t !== undefined) {
+        thumb += `&t=${encodeURIComponent(hit.best_t)}`;
+      }
+      img.src = thumb;
+      img.addEventListener("error", () => { img.style.opacity = "0.18"; }, { once: true });
+      link.appendChild(img);
     }
-    img.src = thumb;
-    img.addEventListener("error", () => { img.style.opacity = "0.18"; }, { once: true });
-    link.appendChild(img);
 
     if (hit.kind === "video") {
       const badge = document.createElement("span");
@@ -202,6 +211,11 @@
       badge.textContent = (hit.best_t !== null && hit.best_t !== undefined)
         ? `视频 · ${Math.round(hit.best_t)}s`
         : "视频";
+      link.appendChild(badge);
+    } else if (hit.kind === "audio") {
+      const badge = document.createElement("span");
+      badge.className = "kind-badge";
+      badge.textContent = "音频";
       link.appendChild(badge);
     }
     if (hit.score !== null && hit.score !== undefined) {
@@ -218,7 +232,7 @@
 
     const name = document.createElement("div");
     name.className = "card-name";
-    name.textContent = hit.name;
+    name.textContent = hit.kind === "audio" && hit.title ? hit.title : hit.name;
     name.title = hit.name;
     body.appendChild(name);
 
@@ -227,7 +241,9 @@
     const when = document.createElement("span");
     when.textContent = fmtDateTime(hit.taken_at);
     const where = document.createElement("span");
-    where.textContent = hit.city || "无定位";
+    where.textContent = hit.kind === "audio"
+      ? (hit.artist || hit.album || "音频")
+      : (hit.city || "无定位");
     meta.appendChild(when);
     meta.appendChild(where);
     body.appendChild(meta);
@@ -378,16 +394,19 @@
     const index = state.gallery.index;
     const hit = items[index];
     const isVideo = hit.kind === "video";
+    const isAudio = hit.kind === "audio";
+    const typeLabel = isVideo ? "视频" : (isAudio ? "音频" : "照片");
 
-    $id("galleryTitle").textContent = hit.name || "媒体";
-    let meta = `${fmtDateTime(hit.taken_at)} · ${hit.city || "无定位"} · ${isVideo ? "视频" : "照片"}`;
+    $id("galleryTitle").textContent = isAudio && hit.title ? hit.title : (hit.name || "媒体");
+    let meta = `${fmtDateTime(hit.taken_at)} · ${isAudio ? (hit.artist || "音频") : (hit.city || "无定位")} · ${typeLabel}`;
+    if (isAudio && hit.album) meta += ` · ${hit.album}`;
     if (hit.score !== null && hit.score !== undefined) {
       meta += ` · 相似度 ${Number(hit.score).toFixed(3)}`;
     }
     $id("galleryMeta").textContent = meta;
     $id("galleryCounter").textContent = `${index + 1} / ${items.length}`;
     $id("galleryOriginal").href = `/api/media/${hit.id}`;
-    $id("galleryOriginal").textContent = isVideo ? "打开原视频" : "打开原图";
+    $id("galleryOriginal").textContent = isVideo ? "打开原视频" : (isAudio ? "打开音频" : "打开原图");
     $id("galleryPrev").disabled = items.length < 2;
     $id("galleryNext").disabled = items.length < 2;
     $id("gallerySource").textContent = state.gallery.source === "ocr" ? "图片文字匹配" : "搜索结果";
@@ -409,6 +428,15 @@
         showToast("无法在页面播放这个视频，试试“打开原视频”。", true);
       }, { once: true });
       media.appendChild(video);
+    } else if (isAudio) {
+      const audio = document.createElement("audio");
+      audio.controls = true;
+      audio.preload = "metadata";
+      audio.src = `/api/media/${hit.id}`;
+      audio.addEventListener("error", () => {
+        showToast("无法在页面播放这个音频，试试“打开音频”。", true);
+      }, { once: true });
+      media.appendChild(audio);
     } else {
       const img = document.createElement("img");
       img.alt = hit.name || "";
@@ -479,13 +507,15 @@
     const parts = [];
     const photos = stats.photos || 0;
     const videos = stats.videos || 0;
+    const audios = stats.audios || 0;
     const excluded = stats.excluded_screen || 0;
     const skipped = stats.skipped || 0;
     const removed = stats.removed || 0;
     const ocr = stats.ocr_processed || 0;
-    if (photos || videos || excluded || skipped || removed || ocr) {
+    if (photos || videos || audios || excluded || skipped || removed || ocr) {
       parts.push(`照片 ${photos} 张`);
       parts.push(`视频 ${videos} 段`);
+      if (audios) parts.push(`音频 ${audios} 段`);
       if (excluded) parts.push(`排除屏幕/文档 ${excluded} 张`);
       if (ocr) parts.push(`OCR ${ocr} 张（${stats.ocr_with_text || 0} 张有文字）`);
       if (stats.skipped) parts.push(`跳过 ${stats.skipped} 个`);
@@ -505,12 +535,12 @@
     if (t.excluded_screen) extras.push(`排除屏幕/文档 ${t.excluded_screen} 张`);
     if (t.reclassified) extras.push(`重新分类 ${t.reclassified} 张旧照片`);
     if (t.ocr_processed) extras.push(`OCR ${t.ocr_processed} 张（${t.ocr_with_text || 0} 张有文字）`);
-    if (!t.photos && !t.videos) {
+    if (!t.photos && !t.videos && !t.audios) {
       let text = `扫描 ${t.scanned || 0} 个文件，没有新增或变更（已是最新）。`;
       if (extras.length) text += `本次${extras.join("，")}。`;
       return text;
     }
-    let text = `完成：新增/更新照片 ${t.photos || 0} 张、视频 ${t.videos || 0} 段`;
+    let text = `完成：新增/更新照片 ${t.photos || 0} 张、视频 ${t.videos || 0} 段、音频 ${t.audios || 0} 段`;
     if (t.excluded_screen) text += `，排除屏幕/文档 ${t.excluded_screen} 张`;
     if (t.reclassified) text += `，重新分类 ${t.reclassified} 张旧照片`;
     if (t.ocr_processed) text += `，OCR ${t.ocr_processed} 张（${t.ocr_with_text || 0} 张有文字）`;
@@ -559,6 +589,10 @@
         case "videos":
           pct = p.total ? (Number(p.done) / Number(p.total)) * 100 : null;
           detail = `正在处理视频 ${p.done ?? 0} / ${p.total ?? 0}`;
+          break;
+        case "audio":
+          pct = p.total ? (Number(p.done) / Number(p.total)) * 100 : null;
+          detail = `正在处理音频 ${p.done ?? 0} / ${p.total ?? 0}`;
           break;
         case "ocr":
           pct = p.total ? (Number(p.done) / Number(p.total)) * 100 : null;

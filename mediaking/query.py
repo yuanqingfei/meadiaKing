@@ -89,6 +89,7 @@ DAYPARTS = {
 FILLERS = sorted("""帮我 给我 请 找出来 找出 找一下 找找 查找 查一下 搜索 搜一下 搜 找 显示 看看 看一下 列出 所有 全部 那些 一些
 我们 我 拍的 拍摄的 拍摄 录的 录制的 时候 时 有关 关于 相关 的照片 的视频 的图片 照片 相片 图片 视频 录像 短片
 张 段 里面 里 期间 那天 那次 一次 当时 在 去 到 的 了 吧 呢 吗 拍
+音频 录音 声音 歌曲 音乐 语音 audio music song
 find show me my all photos photo pictures picture videos video of from in at the a an with""".split(),
                  key=len, reverse=True)
 
@@ -284,10 +285,13 @@ def parse_query(text: str, gaz: Gazetteer | None = None, now: datetime | None = 
     # --- media type
     has_v = re.search(r"视频|录像|短片|video", s, re.I)
     has_p = re.search(r"照片|相片|图片|photo|picture", s, re.I)
+    has_a = re.search(r"音频|录音|声音|音乐|歌曲|语音|audio|music|song", s, re.I)
     if has_v and not has_p:
         q.kind = "video"; q.explain.append("类型: 视频")
     elif has_p and not has_v:
         q.kind = "photo"; q.explain.append("类型: 照片")
+    elif has_a and not has_v and not has_p:
+        q.kind = "audio"; q.explain.append("类型: 音频")
 
     # --- places
     if gaz is not None:
