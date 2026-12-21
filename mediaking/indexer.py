@@ -22,8 +22,8 @@ from .ocr import backfill as ocr_backfill, pending_count as ocr_pending_count
 from .screen import ScreenDetector
 
 
-def iter_media(root: Path):
-    for dirpath, dirnames, filenames in os.walk(root):
+def iter_media(root: Path, onerror=None):
+    for dirpath, dirnames, filenames in os.walk(root, onerror=onerror):
         dirnames[:] = [d for d in dirnames if not d.startswith(".")]
         for fn in filenames:
             if fn.startswith("."):
@@ -37,6 +37,13 @@ def iter_media(root: Path):
                 yield Path(dirpath) / fn, "audio"
 
 
+def _file_key(st):
+    # Never match by name or timestamp alone. Some network filesystems lack IDs.
+    if not st.st_ino or st.st_nlink != 1:
+        return None
+    return f"{st.st_dev}:{st.st_ino}:{st.st_size}:{st.st_mtime_ns}"
+
+
 def _record(path: Path, kind: str, meta: MediaMeta, gaz: Gazetteer) -> dict:
     st = path.stat()
     if meta.taken_at is None:
@@ -46,7 +53,7 @@ def _record(path: Path, kind: str, meta: MediaMeta, gaz: Gazetteer) -> dict:
         c, _ = gaz.nearest(meta.lat, meta.lon)
         city, city_en, country = c.display, c.name_en, c.country
     return dict(
-        path=str(path.resolve()), kind=kind, mtime=st.st_mtime, size=st.st_size,
+        path=str(path.resolve()), kind=kind, file_key=_file_key(st), mtime=st.st_mtime, size=st.st_size,
         taken_at=meta.taken_at.isoformat(timespec="seconds"), time_source=meta.time_source,
         lat=meta.lat, lon=meta.lon, city=city, city_en=city_en, country=country,
         width=meta.width, height=meta.height, duration=meta.duration, camera=meta.camera,
@@ -66,41 +73,60 @@ def extract_frames(path: Path, duration: float | None):
     with tempfile.TemporaryDirectory() as td:
         cmd = [ffmpeg, "-v", "error", "-i", str(path), "-vf", f"fps=1/{interval:.3f},scale=448:-2",
                "-frames:v", str(config.VIDEO_MAX_FRAMES), f"{td}/f_%04d.jpg"]
-        subprocess.run(cmd, check=False)
+        subprocess.run(cmd, check=True, timeout=120, stdin=subprocess.DEVNULL)
         files = sorted(Path(td).glob("f_*.jpg"))
         if not files:  # very short clip: grab the first frame
-            subprocess.run([ffmpeg, "-v", "error", "-i", str(path), "-frames:v", "1", f"{td}/f_0001.jpg"], check=False)
+            subprocess.run(
+                [ffmpeg, "-v", "error", "-i", str(path), "-frames:v", "1", f"{td}/f_0001.jpg"],
+                check=True, timeout=120, stdin=subprocess.DEVNULL,
+            )
             files = sorted(Path(td).glob("f_*.jpg"))
         for i, f in enumerate(files):
             frames.append((i * interval, load_image(f)))
     return frames
 
 
-def _backfill_screen(db: DB, detector: ScreenDetector) -> int:
-    """Classify media created before the screen filter existed, reusing stored vectors.
+def _embed_frames(emb, images):
+    """Retry smaller batches, keeping frame order and the whole video atomic."""
+    try:
+        result = emb.images(images)
+        if len(result) != len(images):
+            raise ValueError("Video frame result length mismatch")
+        return result
+    except Exception:
+        if len(images) <= 1:
+            raise
+    mid = len(images) // 2
+    return np.concatenate((_embed_frames(emb, images[:mid]), _embed_frames(emb, images[mid:])))
 
-    This avoids re-running the image tower over the whole existing library; only text
-    prompt encodings are needed. Screen media lose their vectors afterwards.
-    """
-    rows = db.conn.execute(
-        "SELECT m.id, v.vec FROM media m JOIN vectors v ON v.media_id=m.id "
-        "WHERE m.screen_score IS NULL ORDER BY m.id, v.t").fetchall()
-    if not rows:
-        return 0
-    grouped: dict[int, list[np.ndarray]] = {}
-    for r in rows:
-        grouped.setdefault(int(r[0]), []).append(np.frombuffer(r[1], dtype=np.float32))
-    mids = list(grouped)
-    vecs = np.vstack([np.mean(grouped[mid], axis=0) for mid in mids]).astype(np.float32)
-    vecs = vecs / np.maximum(np.linalg.norm(vecs, axis=1, keepdims=True), 1e-8)
-    scores, masks = detector.evaluate(vecs)
-    for mid, score, blocked in zip(mids, scores, masks):
-        db.conn.execute("UPDATE media SET is_screen=?, screen_score=? WHERE id=?",
-                        (int(bool(blocked)), float(score), mid))
-        if blocked:
-            db.conn.execute("DELETE FROM vectors WHERE media_id=?", (mid,))
-    db.commit()
-    return len(mids)
+
+def _backfill_screen(db: DB, detector: ScreenDetector, checkpoint=lambda: None) -> int:
+    """Reclassify legacy media in bounded groups without splitting a video's frames."""
+    last = -1
+    total = 0
+    while True:
+        checkpoint()
+        rows = db.conn.execute(
+            "WITH batch AS (SELECT id FROM media WHERE id>? AND screen_score IS NULL "
+            "AND EXISTS (SELECT 1 FROM vectors WHERE media_id=media.id) ORDER BY id LIMIT 256) "
+            "SELECT v.media_id, v.vec FROM batch JOIN vectors v ON v.media_id=batch.id "
+            "ORDER BY v.media_id, v.t", (last,))
+        grouped: dict[int, list[np.ndarray]] = {}
+        for mid, blob in rows:
+            grouped.setdefault(mid, []).append(np.frombuffer(blob, dtype=np.float32))
+        if not grouped:
+            return total
+        vecs = np.vstack([np.mean(group, axis=0) for group in grouped.values()])
+        vecs /= np.maximum(np.linalg.norm(vecs, axis=1, keepdims=True), 1e-8)
+        scores, masks = detector.evaluate(vecs)
+        with db.conn:
+            for mid, score, blocked in zip(grouped, scores, masks, strict=True):
+                db.conn.execute("UPDATE media SET is_screen=?, screen_score=? WHERE id=?",
+                                (int(bool(blocked)), float(score), mid))
+                if blocked:
+                    db.conn.execute("DELETE FROM vectors WHERE media_id=?", (mid,))
+        total += len(grouped)
+        last = max(grouped)
 
 
 def _run_ocr(db: DB, stats: dict, emit: Callable[[dict], None]) -> None:
@@ -112,7 +138,8 @@ def _run_ocr(db: DB, stats: dict, emit: Callable[[dict], None]) -> None:
         print(f"  OCR skipped for {pending} pending screen/document images "
               "(MEDIAKING_AUTO_OCR=0); rerun index later to OCR them", flush=True)
         return
-    result = ocr_backfill(db, progress=emit)
+    with db.conn:
+        result = ocr_backfill(db, progress=emit)
     stats["ocr_processed"] = result.get("processed", 0)
     stats["ocr_with_text"] = result.get("with_text", 0)
     if not result.get("available", True):
@@ -123,13 +150,20 @@ def _run_ocr(db: DB, stats: dict, emit: Callable[[dict], None]) -> None:
 
 
 def index_folder(root: Path, db: DB, model_name: str = config.MODEL_NAME, batch_size: int = 32,
-                 prune: bool = True, progress: Callable[[dict], None] | None = None) -> dict:
+                 prune: bool = True, progress: Callable[[dict], None] | None = None,
+                 *, allow_large_prune: bool = False, defer_ocr: bool = False,
+                 checkpoint: Callable[[], None] = lambda: None) -> dict:
     """Index a folder incrementally.
 
     ``progress`` is an optional UI-facing hook. It receives small JSON-safe event dicts
     (``scan`` / ``photos`` / ``videos``) and is never allowed to break an index run.
     """
     root = Path(root).expanduser()
+    if not root.is_dir():
+        raise NotADirectoryError(root)
+    initial_root = root.stat()
+    if batch_size < 1:
+        raise ValueError("batch_size must be positive")
     stored_model = db.get_kv("model")
     if stored_model and stored_model != model_name:
         raise SystemExit(f"Index was built with {stored_model}; use the same model or a new --db.")
@@ -142,44 +176,129 @@ def index_folder(root: Path, db: DB, model_name: str = config.MODEL_NAME, batch_
                 pass
 
     gaz = Gazetteer(config.DATA_DIR)
+    checkpoint()
     existing = db.existing()
+    key_updates = []
+    candidates = []
     seen: set[str] = set()
     todo: list[tuple[Path, str]] = []
-    for path, kind in iter_media(root):
-        rp = str(path.resolve())
-        seen.add(rp)
-        st = path.stat()
-        old = existing.get(rp)
-        if old and old[1] == st.st_mtime and old[2] == st.st_size:
+    scan_errors = 0
+
+    def scan_error(exc):
+        nonlocal scan_errors
+        scan_errors += 1
+        print(f"  ! scan: {exc}", flush=True)
+
+    for path, kind in iter_media(root, onerror=scan_error):
+        checkpoint()
+        try:
+            rp = str(path.resolve())
+            st = path.stat()
+        except (OSError, RuntimeError) as exc:
+            scan_error(exc)
             continue
+        seen.add(rp)
+        if len(seen) % 1000 == 0:
+            emit({"stage": "scanning", "scanned": len(seen)})
+        old = existing.get(rp)
+        key = _file_key(st)
+        if old and old[1] == st.st_mtime and old[2] == st.st_size and old[4] in (None, key):
+            if key and old[4] is None:
+                key_updates.append((key, old[0]))
+            continue
+        if not old and key and existing:
+            candidates.append((path, kind, rp, key))
+        else:
+            todo.append((path, kind))
+
+    checkpoint()
+    root_resolved = root.resolve()
+    moved = 0
+    for start in range(0, len(key_updates), 1000):
+        checkpoint()
+        with db.conn:
+            db.conn.executemany("UPDATE media SET file_key=? WHERE id=?", key_updates[start:start + 1000])
+    for path, kind, rp, key in candidates:
+        checkpoint()
+        matches = db.conn.execute(
+            "SELECT path FROM media WHERE file_key=? AND kind=? LIMIT 2", (key, kind)
+        ).fetchall()
+        old_path = matches[0][0] if len(matches) == 1 else None
+        if old_path and old_path not in seen and not scan_errors:
+            try:
+                Path(old_path).stat()
+            except FileNotFoundError:
+                # Recheck the destination and avoid mistaking an offline drive for a move.
+                try:
+                    if _file_key(path.stat()) == key and Path(old_path).anchor == path.resolve().anchor:
+                        with db.conn:
+                            db.conn.execute("UPDATE media SET path=? WHERE path=?", (rp, old_path))
+                        existing.pop(old_path, None)
+                        moved += 1
+                        continue
+                except OSError as exc:
+                    scan_error(exc)
+            except OSError as exc:
+                scan_error(exc)
         todo.append((path, kind))
+    candidates.clear()
+    key_updates.clear()
 
     stats = {"scanned": len(seen), "new_or_changed": len(todo), "photos": 0, "videos": 0, "audios": 0,
              "skipped": 0, "removed": 0, "excluded_screen": 0, "reclassified": 0,
              "ocr_processed": 0, "ocr_with_text": 0}
+    stats["moved"] = moved
+    stats["protected"] = 0
     if prune:
-        root_resolved = root.resolve()
         gone = []
+        in_root = 0
         for p in existing:
-            if p in seen:
+            checkpoint()
+            # Stored paths are already resolved. Avoid resolving an offline tree.
+            if not Path(p).is_relative_to(root_resolved):
                 continue
+            in_root += 1
+            if p not in seen:
+                gone.append(p)
+        large = len(gone) >= 100 or (len(gone) >= 5 and len(gone) * 5 >= in_root)
+        if gone and not scan_errors and (allow_large_prune or not large):
+            # Recheck missing paths and root availability before committing deletes.
+            missing = []
+            for p in gone:
+                checkpoint()
+                try:
+                    Path(p).stat()
+                except FileNotFoundError:
+                    missing.append(p)
+                except OSError as exc:
+                    scan_error(exc)
+                    break
             try:
-                # Path-aware check: C:\Photos must NOT swallow C:\Photos2.
-                if Path(p).resolve().is_relative_to(root_resolved):
-                    gone.append(p)
-            except (OSError, ValueError):
-                continue
-        if gone:
-            db.delete_paths(gone)
-            stats["removed"] = len(gone)
-    emit({"stage": "scan", "scanned": len(seen), "pending": len(todo), "removed": stats["removed"]})
-    unscored = db.conn.execute("SELECT COUNT(*) FROM media WHERE screen_score IS NULL").fetchone()[0]
-    ocr_pending = ocr_pending_count(db)
+                if not os.path.samestat(initial_root, root.stat()):
+                    scan_error(OSError(f"Directory changed while scanning: {root}"))
+            except OSError as exc:
+                scan_error(exc)
+            if not scan_errors:
+                with db.conn:
+                    db.delete_paths(missing)
+                stats["removed"] = len(missing)
+        stats["protected"] = len(gone) - stats["removed"]
+        if stats["protected"]:
+            print(f"  ! retained {stats['protected']} unseen records under {root}", flush=True)
+    stats["scan_errors"] = scan_errors
+    del existing, seen
+    emit({"stage": "scan", "scanned": stats["scanned"], "pending": len(todo), "removed": stats["removed"]})
+    # Audio never receives a screen score. Only stored visual vectors can be rescored.
+    unscored = db.conn.execute(
+        "SELECT 1 FROM media m JOIN vectors v ON v.media_id=m.id "
+        "WHERE m.screen_score IS NULL LIMIT 1").fetchone()
+    ocr_pending = 0 if defer_ocr else ocr_pending_count(db)
     if not todo and not unscored and not ocr_pending:
         db.commit()
         return stats
     if not todo and not unscored:
-        _run_ocr(db, stats, emit)
+        if not defer_ocr:
+            _run_ocr(db, stats, emit)
         db.commit()
         return stats
 
@@ -190,11 +309,12 @@ def index_folder(root: Path, db: DB, model_name: str = config.MODEL_NAME, batch_
         emb = get_embedder(model_name)
         detector = ScreenDetector(emb)
         if unscored:
-            stats["reclassified"] = _backfill_screen(db, detector)
+            stats["reclassified"] = _backfill_screen(db, detector, checkpoint)
             if stats["reclassified"]:
                 print(f"  reclassified {stats['reclassified']} existing items (screen/document filter)", flush=True)
     if not todo:
-        _run_ocr(db, stats, emit)
+        if not defer_ocr:
+            _run_ocr(db, stats, emit)
         db.commit()
         return stats
     db.set_kv("model", model_name)
@@ -207,35 +327,56 @@ def index_folder(root: Path, db: DB, model_name: str = config.MODEL_NAME, batch_
     if videos and not ffmpeg_ok:
         print("  ! 未找到 ffmpeg：视频会被跳过。请安装 FFmpeg，或安装 imageio-ffmpeg 后重试。", flush=True)
 
+    def skip(path, exc):
+        print(f"  ! skip {path}: {exc}", flush=True)
+        stats["skipped"] += 1
+        emit({"stage": "skip", "path": str(path), "error": str(exc)})
+
+    def store_photos(items):
+        checkpoint()
+        # Keep each record paired with its image even when metadata extraction fails.
+        try:
+            vecs = emb.images([im for _, im in items])
+            scores, blocked = detector.evaluate(vecs)
+            if not len(items) == len(vecs) == len(scores) == len(blocked):
+                raise ValueError("Image batch result length mismatch")
+        except Exception as exc:
+            if len(items) == 1:
+                skip(items[0][0]["path"], exc)
+                return
+            print(f"  ! retrying {len(items)} photos in smaller batches: {exc}", flush=True)
+        else:
+            # Storage failures must roll back and propagate, never retry as bad images.
+            with db.conn:
+                for (rec, _), v, score, is_screen in zip(items, vecs, scores, blocked):
+                    rec["screen_score"] = float(score)
+                    rec["is_screen"] = int(bool(is_screen))
+                    db.upsert_media(rec, [] if is_screen else [(0.0, v)])
+                    stats["excluded_screen" if is_screen else "photos"] += 1
+            return
+        # Leave the exception scope before retrying to release inference buffers.
+        mid = len(items) // 2
+        store_photos(items[:mid])
+        store_photos(items[mid:])
+
     for i in range(0, len(photos), batch_size):
         batch = photos[i:i + batch_size]
-        recs, imgs = [], []
+        items = []
         for p in batch:
+            checkpoint()
             try:
-                meta = read_image_meta(p)
-                imgs.append(load_image(p))
-                recs.append(_record(p, "photo", meta, gaz))
-            except Exception as e:  # corrupt / unsupported file
-                print(f"  ! skip {p.name}: {e}")
-                stats["skipped"] += 1
-        if imgs:
-            vecs = emb.images(imgs)
-            scores, blocked = detector.evaluate(vecs)
-            for rec, v, score, is_screen in zip(recs, vecs, scores, blocked):
-                rec["screen_score"] = float(score)
-                rec["is_screen"] = int(bool(is_screen))
-                if is_screen:
-                    db.upsert_media(rec, [])
-                    stats["excluded_screen"] += 1
-                else:
-                    db.upsert_media(rec, [(0.0, v)])
-                    stats["photos"] += 1
-            db.commit()
+                rec = _record(p, "photo", read_image_meta(p), gaz)
+                items.append((rec, load_image(p)))
+            except Exception as exc:
+                skip(p, exc)
+        if items:
+            store_photos(items)
         done = min(i + batch_size, len(photos))
         print(f"  photos {done}/{len(photos)}  ({time.time() - t0:.0f}s)", flush=True)
         emit({"stage": "photos", "done": done, "total": len(photos)})
 
     for j, p in enumerate(videos, 1):
+        checkpoint()
         if not ffmpeg_ok:
             print("  ! 未找到 ffmpeg，跳过视频（照片不受影响；安装 ffmpeg 后再次索引即可补上）")
             stats["skipped"] += len(videos)
@@ -245,39 +386,38 @@ def index_folder(root: Path, db: DB, model_name: str = config.MODEL_NAME, batch_
             frames = extract_frames(p, meta.duration)
             if not frames:
                 raise RuntimeError("no frames decoded")
-            vecs = emb.images([im for _, im in frames])
+            vecs = _embed_frames(emb, [im for _, im in frames])
             rec = _record(p, "video", meta, gaz)
             mean_vec = np.mean(vecs, axis=0)
             mean_vec = mean_vec / max(float(np.linalg.norm(mean_vec)), 1e-8)
             scores, blocked = detector.evaluate(mean_vec)
             rec["screen_score"] = float(scores[0])
             rec["is_screen"] = int(bool(blocked[0]))
-            if blocked[0]:
-                db.upsert_media(rec, [])
-                stats["excluded_screen"] += 1
-            else:
-                db.upsert_media(rec, [(t, v) for (t, _), v in zip(frames, vecs)])
-                stats["videos"] += 1
-            db.commit()
-        except Exception as e:
-            print(f"  ! skip {p.name}: {e}")
-            stats["skipped"] += 1
+            vectors = [] if blocked[0] else [(t, v) for (t, _), v in zip(frames, vecs)]
+        except Exception as exc:
+            skip(p, exc)
+        else:
+            with db.conn:
+                db.upsert_media(rec, vectors)
+            stats["excluded_screen" if blocked[0] else "videos"] += 1
         print(f"  videos {j}/{len(videos)}  ({time.time() - t0:.0f}s)", flush=True)
         emit({"stage": "videos", "done": j, "total": len(videos)})
 
     for k, p in enumerate(audios, 1):
+        checkpoint()
         try:
             meta = read_audio_meta(p)
             rec = _record(p, "audio", meta, gaz)
-            db.upsert_media(rec, [])
+        except Exception as exc:
+            skip(p, exc)
+        else:
+            with db.conn:
+                db.upsert_media(rec, [])
             stats["audios"] += 1
-            db.commit()
-        except Exception as e:
-            print(f"  ! skip {p.name}: {e}")
-            stats["skipped"] += 1
         print(f"  audios {k}/{len(audios)}  ({time.time() - t0:.0f}s)", flush=True)
         emit({"stage": "audio", "done": k, "total": len(audios)})
 
-    _run_ocr(db, stats, emit)
+    if not defer_ocr:
+        _run_ocr(db, stats, emit)
     db.commit()
     return stats

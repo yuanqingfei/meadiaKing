@@ -73,22 +73,33 @@ def pending_count(db) -> int:
     ).fetchone()[0]
 
 
-def backfill(db, limit: int | None = None, progress=None) -> dict:
+def backfill(db, limit: int | None = None, progress=None, checkpoint=lambda: None) -> dict:
     """OCR screen photos that have no ocr_text row yet; safe to call repeatedly."""
-    rows = db.conn.execute(
-        "SELECT m.id, m.path FROM media m LEFT JOIN ocr_text o ON o.media_id=m.id "
-        "WHERE COALESCE(m.is_screen, 0)=1 AND o.media_id IS NULL ORDER BY m.id"
-    ).fetchall()
+    total = pending_count(db)
     if limit is not None:
-        rows = rows[:limit]
-    if not rows:
+        total = min(total, limit)
+    if total <= 0:
         return {"available": is_available(), "processed": 0, "with_text": 0}
     try:
         get_engine()
     except Exception as exc:  # optional dependency missing
         return {"available": False, "processed": 0, "with_text": 0, "error": str(exc)}
     processed = with_text = 0
-    for index, row in enumerate(rows, 1):
+
+    def batches():
+        last = -1
+        while processed < total:
+            rows = db.conn.execute(
+                "SELECT m.id, m.path FROM media m LEFT JOIN ocr_text o ON o.media_id=m.id "
+                "WHERE m.is_screen=1 AND o.media_id IS NULL AND m.id>? ORDER BY m.id LIMIT ?",
+                (last, min(100, total - processed))).fetchall()
+            if not rows:
+                return
+            yield from rows
+            last = rows[-1]["id"]
+
+    for index, row in enumerate(batches(), 1):
+        checkpoint()
         result = recognize(row["path"])
         db.conn.execute(
             "INSERT OR REPLACE INTO ocr_text(media_id, text, line_count, mean_score, ocr_at) "
@@ -102,7 +113,7 @@ def backfill(db, limit: int | None = None, progress=None) -> dict:
             db.commit()
         if progress is not None:
             try:
-                progress({"stage": "ocr", "done": processed, "total": len(rows),
+                progress({"stage": "ocr", "done": processed, "total": total,
                           "with_text": with_text})
             except Exception:
                 pass
@@ -143,7 +154,7 @@ def _fuzzy_hits(db, terms: list[str], top_k: int) -> list[dict]:
         "SELECT m.id, m.path, m.taken_at, m.city, m.kind, o.text, o.mean_score, o.line_count "
         "FROM ocr_text o JOIN media m ON m.id=o.media_id "
         "WHERE COALESCE(m.is_screen, 0)=1 AND o.text != ''"
-    ).fetchall()
+    )
     scored = []
     for row in rows:
         overlap = len(qb & _bigrams(row["text"])) / len(qb)
@@ -176,15 +187,15 @@ def all_ocr_hits(db, top_k: int = 5000) -> list[dict]:
     rows = db.conn.execute(
         "SELECT m.id, m.path, m.taken_at, m.city, m.kind, o.text, o.mean_score, o.line_count "
         "FROM ocr_text o JOIN media m ON m.id=o.media_id "
-        "WHERE COALESCE(m.is_screen, 0)=1 AND o.text != '' ORDER BY m.taken_at"
-    ).fetchall()
+        "WHERE COALESCE(m.is_screen, 0)=1 AND o.text != '' ORDER BY m.taken_at LIMIT ?", (top_k,)
+    )
     return [{
         "id": int(row["id"]), "name": Path(row["path"]).name, "kind": row["kind"],
         "taken_at": row["taken_at"], "city": row["city"],
         "snippet": _snippet(row["text"], [], radius=42), "match_count": 0, "terms_matched": 0,
         "mean_score": round(float(row["mean_score"] or 0.0), 4),
         "line_count": int(row["line_count"] or 0), "match_type": "filter",
-    } for row in rows][:top_k]
+    } for row in rows]
 
 
 _OCR_STOPWORDS = {"的", "了", "和", "与", "是", "在"}
@@ -265,7 +276,7 @@ def search_ocr(db, query: str, top_k: int = 20, require_all: bool = True) -> lis
         "FROM ocr_text o JOIN media m ON m.id=o.media_id "
         "WHERE COALESCE(m.is_screen, 0)=1 AND o.text != '' AND " + where,
         params,
-    ).fetchall()
+    )
     hits = []
     for row in rows:
         text = row["text"]

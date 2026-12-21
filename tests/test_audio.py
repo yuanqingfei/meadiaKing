@@ -36,7 +36,12 @@ def test_iter_media_walks_all_subdirectories_and_recognises_audio(tmp_path):
     ]
 
 
-def test_audio_metadata_index_and_keyword_search_without_loading_clip(tmp_path):
+def test_audio_metadata_index_and_keyword_search_without_loading_clip(tmp_path, monkeypatch):
+    def unexpected_clip(*args):
+        raise AssertionError("Audio-only operations should not load CLIP")
+
+    monkeypatch.setattr("mediaking.indexer.get_embedder", unexpected_clip)
+    monkeypatch.setattr(Library, "text_vector", unexpected_clip)
     root = tmp_path / "library"
     wav = root / "sub" / "会议录音.wav"
     _write_wav(wav, 1.0)
@@ -48,6 +53,8 @@ def test_audio_metadata_index_and_keyword_search_without_loading_clip(tmp_path):
     # A dummy model name would fail if indexing audio tried to load CLIP.
     stats = index_folder(root, db, model_name="dummy-audio-only-model")
     assert stats["audios"] == 1 and stats["photos"] == 0 and stats["videos"] == 0
+    repeat = index_folder(root, db, model_name="dummy-audio-only-model")
+    assert repeat["new_or_changed"] == repeat["reclassified"] == 0
     row = db.conn.execute("SELECT kind, duration FROM media").fetchone()
     assert row["kind"] == "audio" and 0.9 <= row["duration"] <= 1.1
     db.conn.close()
@@ -59,6 +66,32 @@ def test_audio_metadata_index_and_keyword_search_without_loading_clip(tmp_path):
     assert hits[0].score is None
     q2, all_audio = lib.search("音频", top_k=5)
     assert q2.kind == "audio" and len(all_audio) == 1
+    assert len(lib.search("会议")[1]) == 1
+    lib.db.conn.close()
 
     st = MediaEngine(db_path).stats()
     assert st["audios"] == 1 and st["total"] == 1 and st["photos"] == 0
+
+
+def test_mixed_search_keeps_audio_in_top_results(tmp_path, monkeypatch):
+    root = tmp_path / "library"
+    _write_wav(root / "zebra.wav")
+    db = DB(tmp_path / "index.db")
+    index_folder(root, db)
+    lib = Library(db)
+    audio = lib.media[0]
+    photo = dict(audio, id=99, kind="photo", path="image.jpg")
+    lib.media.append(photo)
+    lib.by_id[99] = photo
+    monkeypatch.setattr(lib, "text_vector", lambda prompts: None)
+    monkeypatch.setattr(lib, "media_scores", lambda vec, ids: {99: (0.01, 0)})
+
+    first = lib.search("zebra", top_k=1)[1][0]
+    assert first.rec == audio and first.score is None
+    assert lib.search("zebra", min_score=0.1)[1] == []
+    audio["path"] = "other.wav"
+    audio["title"] = "Zebra"
+    assert lib.search("zebra", top_k=1)[1][0].rec == audio
+    audio["title"] = "Zebra crossing"
+    assert [h.rec for h in lib.search("zebra", top_k=2)[1]] == [photo, audio]
+    db.conn.close()

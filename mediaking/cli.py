@@ -20,12 +20,21 @@ def _db(args):
     return DB(Path(args.db).expanduser())
 
 
+def cmd_snapshot(args):
+    from .db import copy_index
+    source, dest = Path(args.db), Path(args.file)
+    if args.restore:
+        source, dest = dest, source
+    copy_index(source, dest)
+    print(f"Verified index: {dest.expanduser()}")
+
+
 def cmd_index(args):
     from .indexer import index_folder
     db = _db(args)
     for folder in args.folders:
         print(f"[index] {folder}")
-        stats = index_folder(Path(folder), db, model_name=args.model)
+        stats = index_folder(Path(folder), db, model_name=args.model, allow_large_prune=args.allow_large_prune)
         print("[index] " + ", ".join(f"{k}={v}" for k, v in stats.items()))
 
 
@@ -150,6 +159,14 @@ def cmd_serve(args):
 
 
 def main(argv=None):
+    # Redirected Windows streams can default to a code page that cannot print
+    # Chinese progress messages or media paths. Respect explicit user encodings.
+    if sys.platform == "win32":
+        import os
+        if not os.environ.get("PYTHONIOENCODING"):
+            for stream in (sys.stdout, sys.stderr):
+                if hasattr(stream, "reconfigure") and not stream.isatty():
+                    stream.reconfigure(encoding="utf-8")
     p = argparse.ArgumentParser(prog="mediaking", description="本地私有的照片/视频 AI 搜索与回忆整理")
     p.add_argument("--db", default=str(config.DEFAULT_DB), help="index file (default: %(default)s)")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -157,7 +174,14 @@ def main(argv=None):
     s = sub.add_parser("index", help="index one or more folders (incremental)")
     s.add_argument("folders", nargs="+")
     s.add_argument("--model", default=config.MODEL_NAME)
+    s.add_argument("--allow-large-prune", action="store_true",
+                   help="allow bulk removal of missing index entries after a complete scan")
     s.set_defaults(func=cmd_index)
+
+    for name in ("backup", "restore"):
+        s = sub.add_parser(name, help=f"{name} index to a new file (never overwrites)")
+        s.add_argument("file", help="backup file")
+        s.set_defaults(func=cmd_snapshot, restore=name == "restore")
 
     s = sub.add_parser("search", help="natural-language search; omit query for interactive mode")
     s.add_argument("query", nargs="?")

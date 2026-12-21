@@ -18,7 +18,7 @@ from .indexer import index_folder
 from .metadata import video_capabilities
 from .search import Hit, Library
 
-_STAT_KEYS = ("scanned", "new_or_changed", "photos", "videos", "audios", "skipped", "removed",
+_STAT_KEYS = ("scanned", "new_or_changed", "photos", "videos", "audios", "skipped", "removed", "scan_errors", "protected", "moved",
               "excluded_screen", "reclassified", "ocr_processed", "ocr_with_text")
 
 
@@ -128,14 +128,16 @@ class MediaEngine:
 
         db = DB(self.db_path)
         try:
-            media = db.all_media()
-            years = [m["taken_at"].year for m in media if m["taken_at"]]
+            years = db.conn.execute(
+                "SELECT min(taken_at), max(taken_at) FROM media WHERE taken_at IS NOT NULL"
+            ).fetchone()
             q = parse_query(
                 query, Gazetteer(config.DATA_DIR), now=now,
-                known_points=list({(round(m["lat"], 2), round(m["lon"], 2))
-                                   for m in media if m["lat"] is not None}),
-                year_span=(min(years), max(years) + 1) if years else None,
-                known_countries={m["country"] for m in media if m.get("country")},
+                known_points=[tuple(r) for r in db.conn.execute(
+                    "SELECT DISTINCT round(lat,2),round(lon,2) FROM media WHERE lat IS NOT NULL")],
+                year_span=(int(years[0][:4]), int(years[1][:4]) + 1) if years[0] else None,
+                known_countries={r[0] for r in db.conn.execute(
+                    "SELECT DISTINCT country FROM media WHERE country IS NOT NULL")},
             )
             semantic = q.semantic.strip()
             pool = 5000
@@ -163,7 +165,15 @@ class MediaEngine:
                                                  h["taken_at"] or ""))
                         hits = kept
             if has_filter and hits:
-                by_id = {int(m["id"]): m for m in media}
+                by_id = {}
+                for start in range(0, len(hits), 500):
+                    ids = [h["id"] for h in hits[start:start + 500]]
+                    sql = "SELECT * FROM media WHERE id IN (" + ",".join("?" * len(ids)) + ")"
+                    for row in db.conn.execute(sql, ids):
+                        m = dict(row)
+                        if m["taken_at"]:
+                            m["taken_at"] = datetime.fromisoformat(m["taken_at"])
+                        by_id[m["id"]] = m
                 hits = [h for h in hits if h["id"] in by_id and q.match(by_id[h["id"]])]
             return hits[:top_k]
         finally:
@@ -189,7 +199,8 @@ class MediaEngine:
 
     # ------------------------------------------------------------------ write API
     def index(self, folders: Iterable[str | Path], *, model_name: str | None = None,
-        batch_size: int = 32, progress: Callable[[dict], None] | None = None) -> dict:
+              batch_size: int = 32, progress: Callable[[dict], None] | None = None,
+              checkpoint: Callable[[], None] = lambda: None, defer_ocr: bool = False) -> dict:
         """Run a full/incremental index over one or more folders.
 
         Returns ``{"folders": {resolved_path: stats}, "totals": {...}}``.
@@ -231,7 +242,7 @@ class MediaEngine:
 
                         emit({"stage": "folder", "folder": str(root)})
                         stats = index_folder(root, db, model_name=model, batch_size=batch_size,
-                                             progress=on_event)
+                                             progress=on_event, checkpoint=checkpoint, defer_ocr=defer_ocr)
                         stats = dict(stats)
                     finally:
                         db.conn.close()

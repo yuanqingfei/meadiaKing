@@ -1052,3 +1052,6 @@ progress::-moz-progress-bar { background: linear-gradient(90deg, var(--accent), 
   .dialog-inner { padding: 19px 17px 18px; }
   .dialog { width: calc(100vw - 18px); max-height: 90vh; }
 }
+
+#queueList .dialog-actions { border-top: 1px solid var(--line-soft); padding-top: 10px; }
+#queueList span { flex: 1 1 160px; overflow-wrap: anywhere; font-size: 13px; }

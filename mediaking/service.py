@@ -5,6 +5,10 @@ and job state here means a future desktop/mobile client can reuse the same contr
 """
 from __future__ import annotations
 
+import json
+import os
+import tempfile
+import time
 import threading
 import traceback
 import uuid
@@ -12,6 +16,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
+from . import config, ocr
+from .db import DB
 from .engine import MediaEngine
 from .search import search_confidence
 
@@ -30,13 +36,22 @@ def _now_iso() -> str:
     return datetime.now().astimezone().isoformat(timespec="seconds")
 
 
+class _Stopped(Exception):
+    pass
+
+
+_TERMINAL = {"done", "cancelled", "error"}
+
+
 @dataclass
 class Job:
     id: str
-    state: str                       # queued | running | done | error
+    state: str
     folders: list[str]
     created_at: str
     updated_at: str
+    kind: str = "index"
+    model: str | None = None
     started_at: str | None = None
     finished_at: str | None = None
     progress: dict = field(default_factory=dict)
@@ -46,6 +61,8 @@ class Job:
     def to_dict(self) -> dict:
         return {
             "id": self.id,
+            "kind": self.kind,
+            "model": self.model,
             "state": self.state,
             "folders": list(self.folders),
             "created_at": self.created_at,
@@ -67,7 +84,17 @@ class MediaService:
         self._lock = threading.RLock()
         self._jobs: dict[str, Job] = {}
         self._active_job_id: str | None = None
-        self._last_job_id: str | None = None
+        self._queue_file = self.engine.db_path.with_name(self.engine.db_path.name + ".jobs.json")
+        if self._queue_file.exists():
+            with self._lock:
+                for data in json.loads(self._queue_file.read_text(encoding="utf-8")):
+                    job = Job(**data)
+                    if job.state in ("running", "pausing"):
+                        job.state = "paused"
+                    elif job.state == "cancelling":
+                        job.state = "cancelled"
+                    self._jobs[job.id] = job
+                self._dispatch()
 
     # ------------------------------------------------------------------ read API
     def stats(self) -> dict:
@@ -169,74 +196,162 @@ class MediaService:
             raise ServiceError("no_folders", "请至少填写一个照片文件夹")
 
         with self._lock:
-            if self._active_job_id is not None:
-                active = self._jobs.get(self._active_job_id)
-                if active is not None and active.state in ("queued", "running"):
-                    raise ServiceError("index_busy", "已有索引任务正在进行，请等待完成", 409)
-            now = _now_iso()
-            job = Job(id=uuid.uuid4().hex[:12], state="queued", folders=cleaned,
-                      created_at=now, updated_at=now)
-            self._jobs[job.id] = job
-            self._active_job_id = job.id
-            self._last_job_id = job.id
-            # Keep a short history; jobs are tiny.
-            if len(self._jobs) > 20:
-                for old in list(self._jobs)[:-20]:
-                    if old != self._active_job_id:
-                        self._jobs.pop(old, None)
-            snapshot = job.to_dict()
+            return self._enqueue("index", cleaned)
 
-        thread = threading.Thread(target=self._run_index_job, args=(job.id,),
-                                  name=f"mediaking-index-{job.id}", daemon=True)
-        thread.start()
-        return snapshot
-
-    def _run_index_job(self, job_id: str):
+    def start_ocr(self):
         with self._lock:
-            job = self._jobs[job_id]
-            job.state = "running"
-            job.started_at = _now_iso()
-            job.updated_at = job.started_at
+            return self._enqueue("ocr", [])
 
-        def on_progress(event: dict):
-            with self._lock:
-                j = self._jobs.get(job_id)
-                if j is not None:
-                    j.progress = dict(event)
-                    j.updated_at = _now_iso()
-
+    def _enqueue(self, kind, folders):
+        for old in self._jobs.values():
+            if (old.kind == kind and old.folders == folders and old.state not in _TERMINAL
+                    and old.state != "cancelling"):
+                return old.to_dict()
+        now = _now_iso()
+        job = Job(uuid.uuid4().hex[:12], "queued", folders, now, now,
+                  kind=kind, model=self.model_name)
+        self._jobs[job.id] = job
         try:
-            result = self.engine.index(job.folders, model_name=self.model_name, progress=on_progress)
-            with self._lock:
-                job.stats = result
-                job.progress = {"stage": "done"}
-                job.state = "done"
-                job.finished_at = _now_iso()
-                job.updated_at = job.finished_at
-        except BaseException as exc:  # worker thread: always leave a visible final state
-            traceback.print_exc()
-            with self._lock:
-                job.error = f"{type(exc).__name__}: {exc}"
-                job.state = "error"
-                job.finished_at = _now_iso()
-                job.updated_at = job.finished_at
+            self._save()
+        except OSError:
+            self._jobs.pop(job.id)
+            raise
+        self._dispatch()
+        return job.to_dict()
+
+    def _save(self):
+        # Store beside the index, independently of potentially long SQLite writes.
+        finished = [j.id for j in self._jobs.values() if j.state in _TERMINAL]
+        for key in finished[:-20]:
+            self._jobs.pop(key)
+        path = self._queue_file
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, filename = tempfile.mkstemp(dir=path.parent)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump([j.to_dict() for j in self._jobs.values()], f, ensure_ascii=False)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(filename, path)
         finally:
+            Path(filename).unlink(missing_ok=True)
+
+    def _dispatch(self):
+        if self._active_job_id:
+            return
+        job = next((j for j in self._jobs.values() if j.state == "queued"), None)
+        if not job:
+            return
+        job.state = "running"
+        job.updated_at = job.started_at = _now_iso()
+        try:
+            self._save()
+        except OSError:
+            job.state = "queued"
+            raise
+        self._active_job_id = job.id
+        threading.Thread(target=self._run_index_job, args=(job,),
+                         name=f"mediaking-{job.id}", daemon=True).start()
+
+    def control_job(self, job_id, action):
+        with self._lock:
+            job = self._job(job_id)
+            if action == "pause" and job.state in ("running", "queued"):
+                job.state = "pausing" if job.state == "running" else "paused"
+            elif action == "resume" and job.state == "paused":
+                job.state = "queued"
+            elif action == "cancel" and job.state not in _TERMINAL:
+                job.state = "cancelling" if job.id == self._active_job_id else "cancelled"
+                if job.state == "cancelled":
+                    job.finished_at = _now_iso()
+            else:
+                raise ServiceError("invalid_transition", "当前任务状态不支持该操作", 409)
+            job.updated_at = _now_iso()
+            self._save()
+            self._dispatch()
+            return job.to_dict()
+
+    def _run_index_job(self, job):
+        last_save = time.monotonic()
+
+        def checkpoint():
+            if job.state in ("pausing", "cancelling"):
+                raise _Stopped()
+
+        def on_progress(event):
+            nonlocal last_save
             with self._lock:
-                if self._active_job_id == job_id:
-                    self._active_job_id = None
+                job.progress = dict(event)
+                job.updated_at = _now_iso()
+                if time.monotonic() - last_save >= 2:
+                    self._save()
+                    last_save = time.monotonic()
+
+        pending = False
+        result = None
+        error = None
+        try:
+            checkpoint()
+            if job.kind == "index":
+                result = self.engine.index(job.folders, model_name=job.model, progress=on_progress,
+                                           checkpoint=checkpoint, defer_ocr=True)
+            db = DB(self.engine.db_path)
+            try:
+                if job.kind == "ocr":
+                    with db.conn:
+                        result = ocr.backfill(db, progress=on_progress, checkpoint=checkpoint)
+                    if result.get("error"):
+                        raise RuntimeError("无法加载 OCR，请检查可选依赖和模型。" + result["error"])
+                else:
+                    pending = config.AUTO_OCR and ocr.pending_count(db) > 0
+            finally:
+                db.conn.close()
+        except _Stopped:
+            pass
+        except BaseException as exc:
+            traceback.print_exc()
+            error = f"{type(exc).__name__}: {exc}"
+
+        with self._lock:
+            self._active_job_id = None
+            if error:
+                job.state, job.error = "error", error
+            elif job.state == "cancelling":
+                job.state = "cancelled"
+            elif job.state == "pausing":
+                job.state = "paused"
+            else:
+                job.state, job.stats = "done", result
+                job.progress = {"stage": "done"}
+            job.updated_at = _now_iso()
+            if job.state in _TERMINAL:
+                job.finished_at = job.updated_at
+                # Keep the last completion visible even when an older job was resumed.
+                self._jobs[job.id] = self._jobs.pop(job.id)
+            if pending and job.state == "done":
+                self._enqueue("ocr", [])
+            self._save()
+            self._dispatch()
+
+    def _job(self, job_id):
+        if not isinstance(job_id, str) or job_id not in self._jobs:
+            raise ServiceError("job_not_found", "索引任务不存在", 404)
+        return self._jobs[job_id]
 
     def job_status(self, job_id: str) -> dict:
         with self._lock:
-            job = self._jobs.get(job_id)
-            if job is None:
-                raise ServiceError("job_not_found", "索引任务不存在", 404)
-            return job.to_dict()
+            return self._job(job_id).to_dict()
+
+    def outstanding_jobs(self):
+        with self._lock:
+            return [j.to_dict() for j in self._jobs.values() if j.state not in _TERMINAL]
 
     def current_job(self) -> dict | None:
-        """The running job if any, otherwise the most recent finished job."""
         with self._lock:
-            job_id = self._active_job_id or self._last_job_id
-            if job_id is None:
-                return None
-            job = self._jobs.get(job_id)
-            return job.to_dict() if job is not None else None
+            if self._active_job_id:
+                return self._jobs[self._active_job_id].to_dict()
+            jobs = self.outstanding_jobs()
+            if jobs:
+                return jobs[0]
+            last = next(reversed(self._jobs.values()), None)
+            return last.to_dict() if last else None

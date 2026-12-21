@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import sqlite3
+import tempfile
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
@@ -60,6 +62,9 @@ class DB:
         for col in ("title", "artist", "album"):
             if col not in cols:
                 self.conn.execute(f"ALTER TABLE media ADD COLUMN {col} TEXT")
+        if "file_key" not in cols:
+            self.conn.execute("ALTER TABLE media ADD COLUMN file_key TEXT")
+        self.conn.execute("CREATE INDEX IF NOT EXISTS idx_media_file_key ON media(file_key)")
         self.conn.commit()
 
     # ---------------------------------------------------------------- kv
@@ -72,9 +77,9 @@ class DB:
         self.conn.commit()
 
     # ---------------------------------------------------------------- media
-    def existing(self) -> dict[str, tuple[int, float, int, float | None]]:
-        return {r["path"]: (r["id"], r["mtime"], r["size"], r["screen_score"])
-                for r in self.conn.execute("SELECT id,path,mtime,size,screen_score FROM media")}
+    def existing(self) -> dict[str, tuple[int, float, int, float | None, str | None]]:
+        return {r["path"]: (r["id"], r["mtime"], r["size"], r["screen_score"], r["file_key"])
+                for r in self.conn.execute("SELECT id,path,mtime,size,screen_score,file_key FROM media")}
 
     def upsert_media(self, rec: dict, vectors: list[tuple[float, np.ndarray]]) -> int:
         cur = self.conn.cursor()
@@ -95,21 +100,60 @@ class DB:
     def commit(self):
         self.conn.commit()
 
-    def all_media(self) -> list[dict]:
-        rows = self.conn.execute("SELECT * FROM media ORDER BY taken_at").fetchall()
+    def all_media(self, *, visible_only=False) -> list[dict]:
+        where = " WHERE is_screen=0" if visible_only else ""
         out = []
-        for r in rows:
-            d = dict(r)
+        for row in self.conn.execute("SELECT * FROM media" + where + " ORDER BY taken_at"):
+            d = dict(row)
             d["taken_at"] = datetime.fromisoformat(d["taken_at"]) if d["taken_at"] else None
             out.append(d)
         return out
 
-    def load_vectors(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """Returns (media_ids, times, matrix[N, D]) for every stored vector."""
-        rows = self.conn.execute("SELECT media_id,t,vec FROM vectors").fetchall()
-        if not rows:
-            return np.zeros(0, int), np.zeros(0), np.zeros((0, 0), np.float32)
-        ids = np.array([r[0] for r in rows])
-        ts = np.array([r[1] for r in rows], dtype=float)
-        mat = np.vstack([np.frombuffer(r[2], dtype=np.float32) for r in rows])
-        return ids, ts, mat
+    def load_vectors(self, *, visible_only=False) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Stream one consistent snapshot into a private, disposable file mapping."""
+        source = " FROM vectors v"
+        if visible_only:
+            source += " JOIN media m ON m.id=v.media_id WHERE m.is_screen=0"
+        self.conn.execute("SAVEPOINT vector_read")
+        try:
+            n, width = self.conn.execute("SELECT count(*), max(length(v.vec))" + source).fetchone()
+            if not n:
+                return np.zeros(0, int), np.zeros(0), np.zeros((0, 0), np.float32)
+            if not width or width % 4:
+                raise ValueError("Invalid vector size")
+            ids, ts = np.empty(n, np.int64), np.empty(n, float)
+            with tempfile.TemporaryFile() as stream:
+                cursor = self.conn.execute("SELECT v.media_id,v.t,v.vec" + source)
+                i = 0
+                while rows := cursor.fetchmany(512):
+                    for mid, t, blob in rows:
+                        if len(blob) != width:
+                            raise ValueError("Inconsistent vector dimensions")
+                        ids[i], ts[i] = mid, t
+                        stream.write(blob)
+                        i += 1
+                stream.flush()
+                matrix = np.memmap(stream, dtype=np.float32, mode="r", shape=(n, width // 4))
+            return ids, ts, matrix
+        finally:
+            self.conn.execute("RELEASE vector_read")
+
+
+def copy_index(source: Path, destination: Path):
+    """Create an independent, verified SQLite snapshot. Never overwrite an index."""
+    source = source.expanduser().resolve(strict=True)
+    destination = destination.expanduser()
+    with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as src:
+        destination.touch(exist_ok=False)
+        try:
+            with closing(sqlite3.connect(str(destination))) as dst:
+                src.backup(dst)
+                for query in ("SELECT id,path,kind FROM media", "SELECT media_id,t,vec FROM vectors",
+                              "SELECT key,value FROM kv", "SELECT media_id,text FROM ocr_text"):
+                    dst.execute(query + " LIMIT 0")
+                if (dst.execute("PRAGMA integrity_check").fetchall() != [("ok",)]
+                        or dst.execute("PRAGMA foreign_key_check").fetchone()):
+                    raise ValueError("Index integrity check failed")
+        except BaseException:
+            destination.unlink(missing_ok=True)
+            raise

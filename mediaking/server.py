@@ -157,7 +157,7 @@ class MediaKingRequestHandler(BaseHTTPRequestHandler):
             self._guard_host()
             self._guard_origin()
             path = urlsplit(self.path).path
-            if path not in ("/api/search", "/api/search-text", "/api/index", "/api/shutdown"):
+            if path not in ("/api/search", "/api/search-text", "/api/index", "/api/ocr", "/api/jobs/control", "/api/shutdown"):
                 raise ServiceError("not_found", "接口不存在", 404)
             body = self._read_json()
             service: MediaService = self.server.service
@@ -175,6 +175,11 @@ class MediaKingRequestHandler(BaseHTTPRequestHandler):
                     top_k=body.get("top_k", body.get("top", 20)),
                 )
                 self._send_json(200, result)
+            elif path == "/api/ocr":
+                self._send_json(202, {"job": service.start_ocr()})
+            elif path == "/api/jobs/control":
+                job = service.control_job(body.get("id"), body.get("action"))
+                self._send_json(200, {"job": job})
             elif path == "/api/index":
                 folders = body.get("folders", body.get("folder"))
                 job = service.start_index(folders)
@@ -207,7 +212,7 @@ class MediaKingRequestHandler(BaseHTTPRequestHandler):
         elif path == "/api/stats":
             self._send_json(200, service.stats())
         elif path == "/api/jobs/current":
-            self._send_json(200, {"job": service.current_job()})
+            self._send_json(200, {"job": service.current_job(), "jobs": service.outstanding_jobs()})
         elif path.startswith("/api/jobs/"):
             job_id = unquote(path[len("/api/jobs/"):]).strip("/")
             self._send_json(200, {"job": service.job_status(job_id)})

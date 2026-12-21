@@ -3,14 +3,13 @@
   "use strict";
 
   const $id = (id) => document.getElementById(id);
-  const ACTIVE_STATES = new Set(["queued", "running"]);
+  const ACTIVE_STATES = new Set(["queued", "running", "paused", "pausing", "cancelling"]);
 
   const state = {
     stats: null,
     searched: false,
     busy: false,
     job: null,
-    jobId: null,
     jobTimer: null,
     toastTimer: null,
     searchHits: [],
@@ -535,17 +534,18 @@
     if (t.excluded_screen) extras.push(`排除屏幕/文档 ${t.excluded_screen} 张`);
     if (t.reclassified) extras.push(`重新分类 ${t.reclassified} 张旧照片`);
     if (t.ocr_processed) extras.push(`OCR ${t.ocr_processed} 张（${t.ocr_with_text || 0} 张有文字）`);
+    if (t.moved) extras.push(`更新路径 ${t.moved} 个`);
+    if (t.scan_errors) extras.push(`扫描错误 ${t.scan_errors} 处，未清理受影响目录的旧索引`);
+    if (t.protected) extras.push(`保护了 ${t.protected} 条可能失效的索引，请检查目录`);
+    if (t.skipped) extras.push(`跳过 ${t.skipped} 个`);
+    if (t.removed) extras.push(`清理 ${t.removed} 条已删除记录`);
     if (!t.photos && !t.videos && !t.audios) {
-      let text = `扫描 ${t.scanned || 0} 个文件，没有新增或变更（已是最新）。`;
+      let text = `扫描 ${t.scanned || 0} 个文件，没有新增或更新的媒体。`;
       if (extras.length) text += `本次${extras.join("，")}。`;
       return text;
     }
     let text = `完成：新增/更新照片 ${t.photos || 0} 张、视频 ${t.videos || 0} 段、音频 ${t.audios || 0} 段`;
-    if (t.excluded_screen) text += `，排除屏幕/文档 ${t.excluded_screen} 张`;
-    if (t.reclassified) text += `，重新分类 ${t.reclassified} 张旧照片`;
-    if (t.ocr_processed) text += `，OCR ${t.ocr_processed} 张（${t.ocr_with_text || 0} 张有文字）`;
-    if (t.skipped) text += `，跳过 ${t.skipped} 个`;
-    if (t.removed) text += `，清理 ${t.removed} 条已删除记录`;
+    if (extras.length) text += "，" + extras.join("，");
     return `${text}。`;
   }
 
@@ -558,8 +558,8 @@
     panel.hidden = false;
     const active = isActive(job);
     const p = job.progress || {};
-    $id("startIndexBtn").disabled = active;
-    $id("folderInput").disabled = active;
+    $id("startIndexBtn").disabled = false;
+    $id("startIndexBtn").textContent = active ? "加入队列" : "开始索引 / 更新";
     $id("openIndexBtn").textContent = active ? "索引进行中…" : "相册与索引";
 
     let label = "";
@@ -574,6 +574,9 @@
       switch (p.stage) {
         case "folder":
           detail = `准备处理：${p.folder || ""}`;
+          break;
+        case "scanning":
+          detail = `正在扫描，已发现 ${p.scanned} 个媒体文件`;
           break;
         case "scan":
           detail = `已扫描 ${p.scanned ?? 0} 个文件，待处理 ${p.pending ?? 0} 个`;
@@ -605,14 +608,18 @@
           detail = "正在处理…";
       }
     } else if (job.state === "done") {
-      label = "索引完成";
+      label = job.kind === "ocr" ? "文字识别完成" : "索引完成";
       pct = 100;
-      detail = summaryDone(job.stats);
+      detail = jobSummary(job);
     } else if (job.state === "error") {
-      label = "索引失败";
+      label = job.kind === "ocr" ? "文字识别失败" : "索引失败";
       detail = job.error || "未知错误";
     }
 
+    if (jobLabels[job.state]) label = jobLabels[job.state];
+    if (job.kind === "ocr" && job.state === "running") label = "文字识别中…";
+    if (job.state === "paused") detail = "继续后会跳过已经提交的文件。";
+    if (job.state === "cancelled") detail = "已保留提交的索引。";
     $id("jobState").textContent = label;
     $id("jobDetail").textContent = detail;
     const progress = $id("jobProgress");
@@ -626,40 +633,74 @@
       : (job.finished_at ? `完成于 ${fmtClock(job.finished_at)}` : "");
   }
 
-  function schedulePoll(jobId) {
-    if (state.jobTimer) clearTimeout(state.jobTimer);
+  const jobLabels = {
+    paused: "已暂停", pausing: "正在暂停…", cancelling: "正在取消…", cancelled: "已取消"
+  };
+
+  function jobSummary(job) {
+    return job.kind === "ocr"
+      ? `识别 ${job.stats.processed} 张，其中 ${job.stats.with_text} 张有文字`
+      : summaryDone(job.stats);
+  }
+
+  function renderQueue(jobs) {
+    const list = $id("queueList");
+    const key = JSON.stringify(jobs.map(j => [j.id, j.state]));
+    if (key === list.dataset.key) return;
+    list.dataset.key = key;
+    list.replaceChildren();
+    for (const job of jobs) {
+      const row = document.createElement("div");
+      row.className = "dialog-actions";
+      const name = document.createElement("span");
+      const status = jobLabels[job.state] || (job.state === "queued" ? "排队中" : "运行中");
+      name.textContent = status + " · " + (job.kind === "ocr" ? "图片文字识别" : job.folders.join("、"));
+      row.append(name);
+      function actionButton(action, text) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "btn";
+        button.textContent = text;
+        button.onclick = async () => {
+          button.disabled = true;
+          try {
+            await postJson("/api/jobs/control", { id: job.id, action });
+          } catch (err) { showToast(err.message, true); }
+          finally { button.disabled = false; schedulePoll(0); }
+        };
+        row.append(button);
+      }
+      if (job.state === "paused") actionButton("resume", "继续");
+      if (["queued", "running"].includes(job.state)) actionButton("pause", "暂停");
+      if (job.state !== "cancelling") actionButton("cancel", "取消");
+      list.append(row);
+    }
+  }
+
+  function schedulePoll(delay = 700) {
+    clearTimeout(state.jobTimer);
     state.jobTimer = setTimeout(async () => {
       try {
-        const data = await requestJson(`/api/jobs/${encodeURIComponent(jobId)}`);
+        const data = await requestJson("/api/jobs/current");
+        const previous = state.job;
         const job = data.job;
         state.job = job;
         renderJob(job);
-        if (isActive(job)) {
-          schedulePoll(jobId);
-        } else {
-          state.jobId = null;
-          await afterJob(job);
+        renderQueue(data.jobs || []);
+        if (isActive(job)) schedulePoll();
+        if (previous && isActive(previous) &&
+            (!isActive(job) || previous.id !== job.id || previous.state !== job.state)) {
+          const finished = previous.id === job?.id ? job :
+            (await requestJson(`/api/jobs/${previous.id}`)).job;
+          if (finished?.state === "done") showToast(jobSummary(finished));
+          if (finished?.state === "error") showToast(finished.error, true);
+          await refreshStats();
         }
       } catch (err) {
-        state.jobId = null;
         showToast(err.message || String(err), true);
+        if (isActive(state.job)) schedulePoll(3000);
       }
-    }, 450);
-  }
-
-  async function afterJob(job) {
-    if (job.state === "done") {
-      showToast(summaryDone(job.stats));
-    } else if (job.state === "error") {
-      showToast(`索引失败：${job.error || "未知错误"}`, true);
-    }
-    try {
-      const stats = await refreshStats();
-      populateFolderField(stats, true);
-    } catch (err) {
-      showToast(err.message || String(err), true);
-    }
-    renderJob(job);
+    }, delay);
   }
 
   async function startIndex() {
@@ -679,34 +720,21 @@
       const data = await postJson("/api/index", { folders });
       try { localStorage.setItem("mediaking.lastFolders", folders.join("\n")); } catch (_err) { /* ignore */ }
       state.job = data.job;
-      state.jobId = data.job.id;
       renderJob(data.job);
-      schedulePoll(data.job.id);
+      schedulePoll(0);
     } catch (err) {
       $id("startIndexBtn").disabled = false;
       showToast(err.message || String(err), true);
-      if (err.code === "index_busy") {
-        try {
-          const cur = await requestJson("/api/jobs/current");
-          if (cur.job) {
-            state.job = cur.job;
-            state.jobId = cur.job.id;
-            renderJob(cur.job);
-            if (isActive(cur.job)) schedulePoll(cur.job.id);
-          }
-        } catch (_err) { /* ignore */ }
-      } else {
-        $id("jobPanel").hidden = false;
-        $id("jobState").textContent = "无法开始索引";
-        $id("jobDetail").textContent = err.message || String(err);
-        $id("jobProgress").removeAttribute("value");
-      }
+      $id("jobPanel").hidden = false;
+      $id("jobState").textContent = "无法开始索引";
+      $id("jobDetail").textContent = err.message || String(err);
+      $id("jobProgress").removeAttribute("value");
     }
   }
 
   async function quitApp() {
     const note = state.job && ACTIVE_STATES.has(state.job.state)
-      ? "退出 MediaKing？正在进行的索引会被中断，未完成的部分下次会重新处理。"
+      ? "退出 MediaKing？正在进行的索引会被中断，下次启动后可继续未完成的任务。"
       : "退出 MediaKing？";
     if (!window.confirm(note)) return;
     try {
@@ -748,6 +776,12 @@
     $id("emptyIndexBtn").addEventListener("click", openIndexDialog);
     $id("closeIndexBtn").addEventListener("click", () => $id("indexDialog").close());
     $id("startIndexBtn").addEventListener("click", startIndex);
+    $id("startOcrBtn").addEventListener("click", async () => {
+      try {
+        state.job = (await postJson("/api/ocr", {})).job;
+        schedulePoll(0);
+      } catch (err) { showToast(err.message, true); }
+    });
     $id("quitBtn").addEventListener("click", quitApp);
 
     const dialog = $id("indexDialog");
@@ -803,10 +837,10 @@
       const job = data.job;
       if (isActive(job)) {
         state.job = job;
-        state.jobId = job.id;
+        renderQueue(data.jobs || []);
         renderJob(job);
         openIndexDialog();
-        schedulePoll(job.id);
+        schedulePoll();
       }
     } catch (_err) { /* no job yet / server just started */ }
   }

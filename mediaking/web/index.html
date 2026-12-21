@@ -167,6 +167,7 @@
                 placeholder="C:\Users\你的名字\Pictures"></textarea>
       <div class="dialog-actions">
         <button class="btn btn-primary" id="startIndexBtn" type="button">开始索引 / 更新</button>
+        <button class="btn" id="startOcrBtn" type="button">补录图片文字</button>
         <span id="indexHint" class="muted">索引在后台运行，关闭这个窗口不会中断。</span>
       </div>
 
@@ -177,6 +178,7 @@
         </div>
         <progress id="jobProgress" max="100"></progress>
         <p id="jobDetail" class="job-detail"></p>
+        <div id="queueList" aria-label="后台任务"></div>
       </div>
 
       <div id="videoCapability" class="capability-note" hidden></div>

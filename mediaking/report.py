@@ -39,7 +39,7 @@ def thumb_jpeg(rec: dict, t: float | None = None, size: int = 360) -> bytes:
                 if not ffmpeg:
                     raise RuntimeError("未找到 ffmpeg，无法生成视频缩略图")
                 subprocess.run([ffmpeg, "-v", "error", "-ss", f"{t or 0:.2f}", "-i", rec["path"],
-                                "-frames:v", "1", str(out)], check=False)
+                                "-frames:v", "1", str(out)], check=True, timeout=30)
                 im = load_image(out, size)
         else:
             im = load_image(Path(rec["path"]), size)

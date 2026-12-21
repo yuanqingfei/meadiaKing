@@ -29,13 +29,13 @@ class Library:
         self.model_name = model_name or db.get_kv("model") or config.MODEL_NAME
         # Screen captures / document photos are kept for metadata/audit but never enter
         # search, events, covers or recaps (see mediaking.screen).
-        self.media = [m for m in db.all_media() if not m.get("is_screen")]
+        db.conn.execute("SAVEPOINT search_snapshot")
+        try:
+            self.media = db.all_media(visible_only=True)
+            self.vec_ids, self.vec_ts, self.vecs = db.load_vectors(visible_only=True)
+        finally:
+            db.conn.execute("RELEASE search_snapshot")
         self.by_id = {m["id"]: m for m in self.media}
-        self.vec_ids, self.vec_ts, self.vecs = db.load_vectors()
-        if len(self.vec_ids):
-            keep = np.fromiter((int(i) in self.by_id for i in self.vec_ids), dtype=bool,
-                               count=len(self.vec_ids))
-            self.vec_ids, self.vec_ts, self.vecs = self.vec_ids[keep], self.vec_ts[keep], self.vecs[keep]
         self.gaz = Gazetteer(config.DATA_DIR)
         self.points = list({(round(m["lat"], 2), round(m["lon"], 2)) for m in self.media if m["lat"] is not None})
         self.countries = {m["country"] for m in self.media if m.get("country")}
@@ -53,14 +53,16 @@ class Library:
         """Max cosine similarity per media item (videos: best frame)."""
         if self.vecs.size == 0:
             return {}
-        sims = self.vecs @ qvec
         out: dict[int, tuple[float, float]] = {}
-        for mid, t, sc in zip(self.vec_ids, self.vec_ts, sims):
-            mid = int(mid)
-            if ids is not None and mid not in ids:
-                continue
-            if mid not in out or sc > out[mid][0]:
-                out[mid] = (float(sc), float(t))
+        for start in range(0, len(self.vecs), 16384):
+            part = slice(start, start + 16384)
+            sims = self.vecs[part] @ qvec
+            for mid, t, sc in zip(self.vec_ids[part], self.vec_ts[part], sims):
+                mid = int(mid)
+                if ids is not None and mid not in ids:
+                    continue
+                if mid not in out or sc > out[mid][0]:
+                    out[mid] = (float(sc), float(t))
         return out
 
     def search(self, text: str, top_k: int = 20, min_score: float | None = None,
@@ -72,9 +74,10 @@ class Library:
             cands.sort(key=lambda m: m["taken_at"] or datetime.min)
             return q, [Hit(m) for m in cands[:top_k]]
         hits: list[Hit] = []
-        if q.kind != "audio":
+        visual_ids = {m["id"] for m in cands if m["kind"] != "audio"}
+        if visual_ids:
             qvec = self.text_vector(semantic_prompts(q.semantic))
-            scores = self.media_scores(qvec, {m["id"] for m in cands})
+            scores = self.media_scores(qvec, visual_ids)
             hits = [Hit(self.by_id[mid], sc, t) for mid, (sc, t) in scores.items()]
             hits.sort(key=lambda h: h.score, reverse=True)
         if hits and min_score is not None:
@@ -85,16 +88,32 @@ class Library:
         # Audio has no CLIP image vector. It is still searchable by filename and tags
         # (title / artist / album) when the query has content words.
         if min_score is None:
-            terms = [t.lower() for t in q.semantic.split() if t]
-            seen = {h.rec["id"] for h in hits}
+            keyword = q.semantic.strip().casefold()
+            terms = keyword.split()
+            exact, partial = [], []
             for m in cands:
-                if m.get("kind") != "audio" or m["id"] in seen:
+                if m["kind"] != "audio":
                     continue
-                hay = " ".join(str(x or "") for x in (
-                    Path(m["path"]).name, m.get("title"), m.get("artist"), m.get("album")
-                )).lower()
-                if terms and all(term in hay for term in terms):
-                    hits.append(Hit(m))
+                path = Path(m["path"])
+                fields = [str(x or "").casefold() for x in (
+                    path.name, m.get("title"), m.get("artist"), m.get("album"))]
+                hay = " ".join(fields)
+                if keyword and (keyword == path.stem.casefold() or keyword in fields):
+                    exact.append(Hit(m))
+                elif terms and all(term in hay for term in terms):
+                    partial.append(Hit(m))
+            # Lead with exact matches, then alternate visual and partial audio hits
+            # without assigning artificial cosine scores to audio.
+            if exact or partial:
+                merged = exact
+                for i in range(max(len(hits), len(partial))):
+                    if len(merged) >= top_k:
+                        break
+                    if i < len(hits):
+                        merged.append(hits[i])
+                    if i < len(partial):
+                        merged.append(partial[i])
+                hits = merged
         return q, hits[:top_k]
 
 
