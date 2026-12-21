@@ -23,6 +23,20 @@ def test_relative_years():
     assert q.semantic == "吃火锅"
 
 
+def test_relative_days():
+    cases = {
+        "昨天的照片": (datetime(2026, 12, 18), datetime(2026, 12, 19)),
+        "今天拍的照片": (datetime(2026, 12, 19), datetime(2026, 12, 20)),
+        "前天拍的照片": (datetime(2026, 12, 17), datetime(2026, 12, 18)),
+        "两天前的照片": (datetime(2026, 12, 17), datetime(2026, 12, 18)),
+        "3天前的照片": (datetime(2026, 12, 16), datetime(2026, 12, 17)),
+    }
+    for text, (start, end) in cases.items():
+        q = parse_query(text, now=NOW)
+        assert q.ranges == [(start, end)], text
+        assert q.semantic == "", text
+
+
 def test_last_summer_video():
     q = parse_query("去年夏天在海边的视频", now=NOW)
     assert q.kind == "video"

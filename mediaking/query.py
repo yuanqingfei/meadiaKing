@@ -88,7 +88,7 @@ DAYPARTS = {
 # Filler words removed from the semantic part (longest first).
 FILLERS = sorted("""帮我 给我 请 找出来 找出 找一下 找找 查找 查一下 搜索 搜一下 搜 找 显示 看看 看一下 列出 所有 全部 那些 一些
 我们 我 拍的 拍摄的 拍摄 录的 录制的 时候 时 有关 关于 相关 的照片 的视频 的图片 照片 相片 图片 视频 录像 短片
-张 段 里面 里 期间 那天 那次 一次 当时 在 去 到 的 了 吧 呢 吗
+张 段 里面 里 期间 那天 那次 一次 当时 在 去 到 的 了 吧 呢 吗 拍
 find show me my all photos photo pictures picture videos video of from in at the a an with""".split(),
                  key=len, reverse=True)
 
@@ -148,6 +148,11 @@ def _month_range(y: int, m: int):
     return start, end
 
 
+def _day_range(d: date):
+    start = datetime(d.year, d.month, d.day)
+    return start, start + timedelta(days=1)
+
+
 def parse_query(text: str, gaz: Gazetteer | None = None, now: datetime | None = None,
                 known_points: list[tuple[float, float]] | None = None,
                 year_span: tuple[int, int] | None = None,
@@ -199,6 +204,20 @@ def parse_query(text: str, gaz: Gazetteer | None = None, now: datetime | None = 
         years.add(int(m.group(1))); q.explain.append(f"年份: {m.group(1)}")
 
     # --- relative dates
+    if eat(r"昨天|昨日|yesterday", re.I):
+        day = now.date() - timedelta(days=1)
+        ranges.append(_day_range(day)); q.explain.append(f"昨天 → {day.isoformat()}")
+    if eat(r"今天|今日|today", re.I):
+        day = now.date()
+        ranges.append(_day_range(day)); q.explain.append(f"今天 → {day.isoformat()}")
+    if eat(r"前天", re.I):
+        day = now.date() - timedelta(days=2)
+        ranges.append(_day_range(day)); q.explain.append(f"前天 → {day.isoformat()}")
+    while m := eat(NUM + r"\s*天(?:以)?前"):
+        n = cn2int(m.group(1))
+        if n is not None:
+            day = now.date() - timedelta(days=n)
+            ranges.append(_day_range(day)); q.explain.append(f"{m.group(0)} → {day.isoformat()}")
     while m := eat(NUM + r"\s*年(?:以)?前"):
         n = cn2int(m.group(1))
         if n is not None:
