@@ -184,6 +184,31 @@
     </div>
   </dialog>
 
+  <dialog id="galleryDialog" class="gallery-dialog" aria-labelledby="galleryTitle">
+    <div class="gallery-shell">
+      <header class="gallery-head">
+        <div class="gallery-info">
+          <div id="galleryTitle" class="gallery-name"></div>
+          <div id="galleryMeta" class="gallery-meta"></div>
+        </div>
+        <div class="gallery-tools">
+          <span id="galleryCounter" class="gallery-counter"></span>
+          <a id="galleryOriginal" class="gallery-original" href="#" target="_blank" rel="noopener">打开原文件</a>
+          <button id="galleryClose" class="gallery-close" type="button" aria-label="关闭">✕</button>
+        </div>
+      </header>
+      <div class="gallery-stage">
+        <button id="galleryPrev" class="gallery-nav gallery-prev" type="button" aria-label="上一张">‹</button>
+        <div id="galleryMedia" class="gallery-media"></div>
+        <button id="galleryNext" class="gallery-nav gallery-next" type="button" aria-label="下一张">›</button>
+      </div>
+      <footer class="gallery-foot">
+        <span>← → 键或两侧按钮切换 · Esc 关闭</span>
+        <span id="gallerySource"></span>
+      </footer>
+    </div>
+  </dialog>
+
   <div id="toast" class="toast" role="status" hidden></div>
   <div id="exitScreen" class="exit-screen" hidden>
     <div class="exit-card">

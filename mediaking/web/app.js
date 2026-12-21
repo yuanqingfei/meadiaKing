@@ -13,6 +13,9 @@
     jobId: null,
     jobTimer: null,
     toastTimer: null,
+    searchHits: [],
+    ocrHits: [],
+    gallery: null,
   };
 
   // ---------------------------------------------------------------- utilities
@@ -162,7 +165,7 @@
   }
 
   // ---------------------------------------------------------------- search
-  function buildCard(hit) {
+  function buildCard(hit, index) {
     const card = document.createElement("article");
     card.className = "card";
 
@@ -173,6 +176,11 @@
     link.rel = "noopener";
     link.title = "打开原图 / 原视频";
     link.setAttribute("aria-label", `打开 ${hit.name}`);
+    link.addEventListener("click", (ev) => {
+      if (ev.defaultPrevented || ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
+      ev.preventDefault();
+      openGallery("results", index);
+    });
 
     const img = document.createElement("img");
     img.loading = "lazy";
@@ -261,17 +269,23 @@
     const grid = $id("results");
     grid.replaceChildren();
     const frag = document.createDocumentFragment();
-    for (const hit of data.hits) frag.appendChild(buildCard(hit));
+    state.searchHits = data.hits || [];
+    data.hits.forEach((hit, index) => frag.appendChild(buildCard(hit, index)));
     grid.appendChild(frag);
   }
 
-  function buildOcrCard(hit) {
+  function buildOcrCard(hit, index) {
     const card = document.createElement("a");
     card.className = "ocr-card";
     card.href = `/api/media/${hit.id}`;
     card.target = "_blank";
     card.rel = "noopener";
     card.title = "打开原图";
+    card.addEventListener("click", (ev) => {
+      if (ev.defaultPrevented || ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
+      ev.preventDefault();
+      openGallery("ocr", index);
+    });
 
     const img = document.createElement("img");
     img.loading = "lazy";
@@ -297,11 +311,13 @@
   function hideOcrResults() {
     $id("ocrSection").hidden = true;
     $id("ocrResults").replaceChildren();
+    state.ocrHits = [];
   }
 
   async function runTextSearch(query, topK) {
     $id("ocrSection").hidden = false;
     $id("ocrResults").replaceChildren();
+    state.ocrHits = [];
     $id("noOcrResults").hidden = true;
     $id("ocrMeta").textContent = "正在搜索图片文字…";
     try {
@@ -310,12 +326,100 @@
         ? `${data.count} 个图片文字匹配 · 只来自屏幕/文档照片`
         : "0 个图片文字匹配";
       $id("noOcrResults").hidden = data.count !== 0;
+      state.ocrHits = data.hits || [];
       const frag = document.createDocumentFragment();
-      for (const hit of data.hits) frag.appendChild(buildOcrCard(hit));
+      data.hits.forEach((hit, index) => frag.appendChild(buildOcrCard(hit, index)));
       $id("ocrResults").appendChild(frag);
     } catch (err) {
+      state.ocrHits = [];
       $id("ocrMeta").textContent = "图片文字搜索失败";
       showToast(err.message || String(err), true);
+    }
+  }
+
+  // ---------------------------------------------------------------- gallery
+  function galleryItems(source) {
+    return source === "ocr" ? state.ocrHits : state.searchHits;
+  }
+
+  function openGallery(source, index) {
+    const items = galleryItems(source);
+    if (!items.length) return;
+    state.gallery = {
+      source,
+      index: Math.max(0, Math.min(Number(index) || 0, items.length - 1)),
+    };
+    const dialog = $id("galleryDialog");
+    if (!dialog.open) dialog.showModal();
+    renderGallery();
+  }
+
+  function closeGallery() {
+    const dialog = $id("galleryDialog");
+    if (dialog.open) dialog.close();
+  }
+
+  function stepGallery(delta) {
+    if (!state.gallery) return;
+    const items = galleryItems(state.gallery.source);
+    if (items.length < 2) return;
+    state.gallery.index = (state.gallery.index + delta + items.length) % items.length;
+    renderGallery();
+  }
+
+  function renderGallery() {
+    if (!state.gallery) return;
+    const items = galleryItems(state.gallery.source);
+    if (!items.length) {
+      closeGallery();
+      return;
+    }
+    state.gallery.index = Math.min(state.gallery.index, items.length - 1);
+    const index = state.gallery.index;
+    const hit = items[index];
+    const isVideo = hit.kind === "video";
+
+    $id("galleryTitle").textContent = hit.name || "媒体";
+    let meta = `${fmtDateTime(hit.taken_at)} · ${hit.city || "无定位"} · ${isVideo ? "视频" : "照片"}`;
+    if (hit.score !== null && hit.score !== undefined) {
+      meta += ` · 相似度 ${Number(hit.score).toFixed(3)}`;
+    }
+    $id("galleryMeta").textContent = meta;
+    $id("galleryCounter").textContent = `${index + 1} / ${items.length}`;
+    $id("galleryOriginal").href = `/api/media/${hit.id}`;
+    $id("galleryOriginal").textContent = isVideo ? "打开原视频" : "打开原图";
+    $id("galleryPrev").disabled = items.length < 2;
+    $id("galleryNext").disabled = items.length < 2;
+    $id("gallerySource").textContent = state.gallery.source === "ocr" ? "图片文字匹配" : "搜索结果";
+
+    const media = $id("galleryMedia");
+    media.replaceChildren();
+    if (isVideo) {
+      const video = document.createElement("video");
+      video.controls = true;
+      video.playsInline = true;
+      video.preload = "metadata";
+      video.src = `/api/media/${hit.id}`;
+      let poster = `/api/thumb/${hit.id}?size=1024`;
+      if (hit.best_t !== null && hit.best_t !== undefined) {
+        poster += `&t=${encodeURIComponent(hit.best_t)}`;
+      }
+      video.poster = poster;
+      video.addEventListener("error", () => {
+        showToast("无法在页面播放这个视频，试试“打开原视频”。", true);
+      }, { once: true });
+      media.appendChild(video);
+    } else {
+      const img = document.createElement("img");
+      img.alt = hit.name || "";
+      img.decoding = "async";
+      img.src = `/api/media/${hit.id}`;
+      img.addEventListener("error", () => {
+        if (img.dataset.fallback) return;
+        img.dataset.fallback = "1";
+        img.src = `/api/thumb/${hit.id}?size=1024`;
+      });
+      media.appendChild(img);
     }
   }
 
@@ -616,6 +720,31 @@
     dialog.addEventListener("click", (ev) => {
       if (ev.target === dialog) dialog.close();
     });
+
+    const gallery = $id("galleryDialog");
+    $id("galleryClose").addEventListener("click", closeGallery);
+    $id("galleryPrev").addEventListener("click", () => stepGallery(-1));
+    $id("galleryNext").addEventListener("click", () => stepGallery(1));
+    gallery.addEventListener("click", (ev) => {
+      if (ev.target === gallery) closeGallery();
+    });
+    gallery.addEventListener("close", () => {
+      state.gallery = null;
+      $id("galleryMedia").replaceChildren();
+    });
+    document.addEventListener("keydown", (ev) => {
+      if (!gallery.open || !state.gallery) return;
+      if (ev.key === "ArrowLeft") {
+        ev.preventDefault();
+        stepGallery(-1);
+      } else if (ev.key === "ArrowRight") {
+        ev.preventDefault();
+        stepGallery(1);
+      } else if (ev.key === "Escape") {
+        ev.preventDefault();
+        closeGallery();
+      }
+    }, true);
   }
 
   async function init() {
