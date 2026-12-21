@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import mimetypes
+import sys
 import threading
 import traceback
 import webbrowser
@@ -42,6 +43,15 @@ class MediaKingRequestHandler(BaseHTTPRequestHandler):
     # Quiet the default per-request access log; this is a single-user local app.
     def log_message(self, fmt, *args):
         return
+
+    def handle_one_request(self):
+        # A browser closing a tab / cancelling an image request can abort the socket while
+        # the next request line is being read. That is normal on the local Web UI and must
+        # not print a full traceback for every cancelled thumbnail or media request.
+        try:
+            super().handle_one_request()
+        except (ConnectionError, TimeoutError):
+            self.close_connection = True
 
     # ------------------------------------------------------------------ plumbing
     def _send_bytes(self, status: int, data: bytes, content_type: str,
@@ -277,6 +287,14 @@ class MediaKingHTTPServer(ThreadingHTTPServer):
     def __init__(self, address, handler, service: MediaService):
         self.service = service
         super().__init__(address, handler)
+
+    def handle_error(self, request, client_address):
+        # ThreadingHTTPServer prints tracebacks for escaped exceptions, including benign
+        # client disconnects during request parsing. Keep genuine errors, drop those.
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (ConnectionError, TimeoutError)):
+            return
+        super().handle_error(request, client_address)
 
 
 def create_server(*, service: MediaService | None = None, db_path: str | Path | None = None,
