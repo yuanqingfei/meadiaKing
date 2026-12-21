@@ -643,7 +643,18 @@
       : summaryDone(job.stats);
   }
 
-  function renderQueue(jobs) {
+  function renderQueue(jobs, memory, job) {
+    const metrics = $id("jobMetrics");
+    const parts = [];
+    if (memory) {
+      const mib = bytes => Math.round(bytes / 1048576);
+      parts.push(`服务内存 ${mib(memory.rss)} MiB（峰值 ${mib(memory.peak)} MiB）`);
+    }
+    if (job?.state === "running" && job.progress?.items_per_second) {
+      parts.push(`本阶段 ${job.progress.items_per_second.toFixed(2)} 个/秒`);
+    }
+    metrics.hidden = parts.length === 0;
+    metrics.textContent = parts.join(" · ");
     const list = $id("queueList");
     const key = JSON.stringify(jobs.map(j => [j.id, j.state]));
     if (key === list.dataset.key) return;
@@ -686,7 +697,7 @@
         const job = data.job;
         state.job = job;
         renderJob(job);
-        renderQueue(data.jobs || []);
+        renderQueue(data.jobs || [], data.memory, job);
         if (isActive(job)) schedulePoll();
         if (previous && isActive(previous) &&
             (!isActive(job) || previous.id !== job.id || previous.state !== job.state)) {
@@ -837,7 +848,7 @@
       const job = data.job;
       if (isActive(job)) {
         state.job = job;
-        renderQueue(data.jobs || []);
+        renderQueue(data.jobs || [], data.memory, job);
         renderJob(job);
         openIndexDialog();
         schedulePoll();

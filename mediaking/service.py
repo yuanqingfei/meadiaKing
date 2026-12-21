@@ -16,6 +16,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
+import psutil
+
 from . import config, ocr
 from .db import DB
 from .engine import MediaEngine
@@ -82,6 +84,8 @@ class MediaService:
         self.engine = MediaEngine(db_path)
         self.model_name = model_name
         self._lock = threading.RLock()
+        self._process = psutil.Process()
+        self._peak_rss = 0
         self._jobs: dict[str, Job] = {}
         self._active_job_id: str | None = None
         self._queue_file = self.engine.db_path.with_name(self.engine.db_path.name + ".jobs.json")
@@ -244,6 +248,7 @@ class MediaService:
             return
         job.state = "running"
         job.updated_at = job.started_at = _now_iso()
+        job.progress = {}
         try:
             self._save()
         except OSError:
@@ -273,19 +278,27 @@ class MediaService:
 
     def _run_index_job(self, job):
         last_save = time.monotonic()
+        stage_start = last_save
+        initial_done = 0
 
         def checkpoint():
             if job.state in ("pausing", "cancelling"):
                 raise _Stopped()
 
         def on_progress(event):
-            nonlocal last_save
+            nonlocal last_save, stage_start, initial_done
             with self._lock:
+                now = time.monotonic()
+                if event.get("stage") != job.progress.get("stage"):
+                    stage_start = now
+                    initial_done = event.get("done", 0)
                 job.progress = dict(event)
+                if now > stage_start and event.get("done", 0) > initial_done:
+                    job.progress["items_per_second"] = (event["done"] - initial_done) / (now - stage_start)
                 job.updated_at = _now_iso()
                 if time.monotonic() - last_save >= 2:
                     self._save()
-                    last_save = time.monotonic()
+                    last_save = now
 
         pending = False
         result = None
@@ -345,6 +358,18 @@ class MediaService:
     def outstanding_jobs(self):
         with self._lock:
             return [j.to_dict() for j in self._jobs.values() if j.state not in _TERMINAL]
+
+    def queue_status(self):
+        """Take one consistent snapshot for the UI, without persisting live metrics."""
+        with self._lock:
+            result = {"job": self.current_job(), "jobs": self.outstanding_jobs()}
+            try:
+                mem = self._process.memory_info()
+            except psutil.Error:
+                return result
+            self._peak_rss = max(self._peak_rss, mem.rss, getattr(mem, "peak_wset", 0))
+            result["memory"] = {"rss": mem.rss, "peak": self._peak_rss}
+            return result
 
     def current_job(self) -> dict | None:
         with self._lock:

@@ -1,7 +1,9 @@
 """Hybrid search: structured filters (time / place / type) + CLIP semantic ranking."""
 from __future__ import annotations
 
+from bisect import bisect_left
 from dataclasses import dataclass
+from itertools import islice
 from datetime import datetime
 from pathlib import Path
 
@@ -36,6 +38,13 @@ class Library:
         finally:
             db.conn.execute("RELEASE search_snapshot")
         self.by_id = {m["id"]: m for m in self.media}
+        self.audio = [m for m in self.media if m["kind"] == "audio"]
+        # Group frames once. Preserve first-seen media order for equal scores.
+        unique, first, groups = np.unique(self.vec_ids, return_index=True, return_inverse=True)
+        self._group_count = len(unique)
+        if self._group_count < len(self.vec_ids):
+            self._frame_groups = groups.ravel()
+            self._media_order = np.argsort(first)
         self.gaz = Gazetteer(config.DATA_DIR)
         self.points = list({(round(m["lat"], 2), round(m["lon"], 2)) for m in self.media if m["lat"] is not None})
         self.countries = {m["country"] for m in self.media if m.get("country")}
@@ -49,37 +58,64 @@ class Library:
     def text_vector(self, prompts: list[str]) -> np.ndarray:
         return self.embedder.text(prompts)
 
-    def media_scores(self, qvec: np.ndarray, ids: set[int] | None = None) -> dict[int, tuple[float, float]]:
-        """Max cosine similarity per media item (videos: best frame)."""
-        if self.vecs.size == 0:
+    def media_scores(self, qvec: np.ndarray, ids: set[int] | None = None,
+                     top_k: int | None = None) -> dict[int, tuple[float, float]]:
+        """Rank by best frame, materializing only the requested media as Python objects."""
+        if not self.vecs.size or top_k == 0:
             return {}
-        out: dict[int, tuple[float, float]] = {}
-        for start in range(0, len(self.vecs), 16384):
+        scores = np.empty(len(self.vecs), dtype=np.result_type(self.vecs, qvec))
+        for start in range(0, len(scores), 16384):
             part = slice(start, start + 16384)
-            sims = self.vecs[part] @ qvec
-            for mid, t, sc in zip(self.vec_ids[part], self.vec_ts[part], sims):
-                mid = int(mid)
-                if ids is not None and mid not in ids:
-                    continue
-                if mid not in out or sc > out[mid][0]:
-                    out[mid] = (float(sc), float(t))
-        return out
+            scores[part] = self.vecs[part] @ qvec
+        np.nan_to_num(scores, copy=False, nan=-np.inf)
+        if self._group_count == len(scores):
+            best = scores
+            winners = np.arange(len(scores))
+        else:
+            best = np.full(self._group_count, -np.inf, dtype=scores.dtype)
+            np.maximum.at(best, self._frame_groups, scores)
+            tied = np.flatnonzero(scores == best[self._frame_groups])
+            first = np.full(len(best), len(scores), dtype=np.intp)
+            np.minimum.at(first, self._frame_groups[tied], tied)
+            winners = first[self._media_order]
+            best = best[self._media_order]
+        if ids is not None:
+            keep = np.isin(self.vec_ids[winners], np.fromiter(ids, dtype=np.int64))
+            winners, best = winners[keep], best[keep]
+        if top_k and 0 < top_k < len(best):
+            # Include cutoff ties in original order before the stable final sort.
+            cutoff = np.partition(best, len(best) - top_k)[-top_k]
+            keep = best >= cutoff
+            winners, best = winners[keep], best[keep]
+        ranked = np.argsort(-best, kind="stable")[:top_k]
+        return {int(self.vec_ids[i]): (float(scores[i]), float(self.vec_ts[i]))
+                for i in winners[ranked]}
 
     def search(self, text: str, top_k: int = 20, min_score: float | None = None,
                now: datetime | None = None) -> tuple[Query, list[Hit]]:
         q = parse_query(text, self.gaz, now=now, known_points=self.points, year_span=self.year_span,
                         known_countries=self.countries)
-        cands = [m for m in self.media if q.match(m)]
+        filtered = bool(q.kind or q.ranges or q.months or q.hours or q.weekdays or q.places)
+        source = self.audio if q.kind == "audio" else self.media
+        lo, hi = 0, len(source)
+        if q.ranges:
+            # The snapshot is ordered by ISO wall time, with null dates first.
+            def date(rec):
+                return rec["taken_at"] or datetime.min
+
+            lo = bisect_left(source, min(a for a, _ in q.ranges), key=date)
+            hi = bisect_left(source, max(b for _, b in q.ranges), key=date)
+        cands = (source[i] for i in range(lo, hi) if q.match(source[i]))
         if not q.semantic:
-            cands.sort(key=lambda m: m["taken_at"] or datetime.min)
-            return q, [Hit(m) for m in cands[:top_k]]
+            return q, [Hit(m) for m in islice(cands, max(0, top_k))]
         hits: list[Hit] = []
-        visual_ids = {m["id"] for m in cands if m["kind"] != "audio"}
-        if visual_ids:
+        visual_ids = None
+        if filtered:
+            visual_ids = set() if q.kind == "audio" else {m["id"] for m in cands if m["kind"] != "audio"}
+        if visual_ids or (not filtered and len(self.vec_ids)):
             qvec = self.text_vector(semantic_prompts(q.semantic))
-            scores = self.media_scores(qvec, visual_ids)
+            scores = self.media_scores(qvec, visual_ids, top_k)
             hits = [Hit(self.by_id[mid], sc, t) for mid, (sc, t) in scores.items()]
-            hits.sort(key=lambda h: h.score, reverse=True)
         if hits and min_score is not None:
             # An explicit absolute threshold is respected, but the default is "return the full
             # ranking". The old automatic `top1 - 0.06` cut-off silently hid relevant photos
@@ -91,8 +127,8 @@ class Library:
             keyword = q.semantic.strip().casefold()
             terms = keyword.split()
             exact, partial = [], []
-            for m in cands:
-                if m["kind"] != "audio":
+            for m in self.audio:
+                if filtered and not q.match(m):
                     continue
                 path = Path(m["path"])
                 fields = [str(x or "").casefold() for x in (

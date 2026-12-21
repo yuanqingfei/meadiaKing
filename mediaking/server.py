@@ -212,7 +212,7 @@ class MediaKingRequestHandler(BaseHTTPRequestHandler):
         elif path == "/api/stats":
             self._send_json(200, service.stats())
         elif path == "/api/jobs/current":
-            self._send_json(200, {"job": service.current_job(), "jobs": service.outstanding_jobs()})
+            self._send_json(200, service.queue_status())
         elif path.startswith("/api/jobs/"):
             job_id = unquote(path[len("/api/jobs/"):]).strip("/")
             self._send_json(200, {"job": service.job_status(job_id)})

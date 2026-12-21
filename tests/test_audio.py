@@ -78,13 +78,15 @@ def test_mixed_search_keeps_audio_in_top_results(tmp_path, monkeypatch):
     _write_wav(root / "zebra.wav")
     db = DB(tmp_path / "index.db")
     index_folder(root, db)
+    import numpy as np
+
+    with db.conn:
+        db.upsert_media(dict(path="image.jpg", kind="photo", screen_score=0),
+                        [(0, np.array([0.01]))])
     lib = Library(db)
-    audio = lib.media[0]
-    photo = dict(audio, id=99, kind="photo", path="image.jpg")
-    lib.media.append(photo)
-    lib.by_id[99] = photo
-    monkeypatch.setattr(lib, "text_vector", lambda prompts: None)
-    monkeypatch.setattr(lib, "media_scores", lambda vec, ids: {99: (0.01, 0)})
+    audio = lib.audio[0]
+    photo = next(m for m in lib.media if m["kind"] == "photo")
+    monkeypatch.setattr(lib, "text_vector", lambda prompts: np.ones(1, dtype=np.float32))
 
     first = lib.search("zebra", top_k=1)[1][0]
     assert first.rec == audio and first.score is None

@@ -95,7 +95,9 @@ def test_http_queue_controls(tmp_path, monkeypatch):
         assert entered.wait(4)
         second = api("ocr", {})["job"]
         assert second["state"] == "queued"
-        assert len(api("jobs/current")["jobs"]) == 2
+        snapshot = api("jobs/current")
+        assert len(snapshot["jobs"]) == 2
+        assert snapshot["memory"]["peak"] >= snapshot["memory"]["rss"] > 0
         for job, state in [(second, "cancelled"), (first, "cancelling")]:
             assert api("jobs/control", {"id": job["id"], "action": "cancel"})["job"]["state"] == state
         release.set()
