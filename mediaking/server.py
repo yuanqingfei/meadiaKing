@@ -6,23 +6,36 @@ The HTTP layer is intentionally thin: it validates/serializes and delegates to
 """
 from __future__ import annotations
 
+import hashlib
+import hmac
+import ipaddress
 import json
 import mimetypes
+import re
+import secrets
+import socket
 import sys
 import threading
+import time
 import traceback
 import webbrowser
+from collections.abc import Iterable
+from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
-from . import __version__
+from . import __version__, config
 from .report import thumb_jpeg
 from .service import MediaService, ServiceError
 
 WEB_DIR = Path(__file__).resolve().with_name("web")
 MAX_BODY = 256 * 1024
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+_SESSION_COOKIE = "mediaking_session"
+_LOGIN_WINDOW_SECONDS = 60.0
+_LOGIN_MAX_FAILURES = 5
+_RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
 STATIC_TYPES = {
     ".html": "text/html; charset=utf-8",
     ".css": "text/css; charset=utf-8",
@@ -71,9 +84,9 @@ class MediaKingRequestHandler(BaseHTTPRequestHandler):
             except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                 pass
 
-    def _send_json(self, status: int, payload):
+    def _send_json(self, status: int, payload, extra_headers: dict | None = None):
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        self._send_bytes(status, body, "application/json; charset=utf-8")
+        self._send_bytes(status, body, "application/json; charset=utf-8", extra_headers=extra_headers)
 
     def _send_error_json(self, status: int, code: str, message: str):
         self._send_json(status, {"error": {"code": code, "message": message}})
@@ -87,11 +100,28 @@ class MediaKingRequestHandler(BaseHTTPRequestHandler):
     def _guard_host(self):
         host = self.headers.get("Host", "")
         try:
-            hostname = urlsplit("//" + host).hostname
+            hostname = (urlsplit("//" + host).hostname or "").lower()
         except ValueError:
-            hostname = None
-        if hostname not in LOOPBACK_HOSTS:
-            raise ServiceError("forbidden_host", "只允许通过本机回环地址访问 MediaKing", 403)
+            hostname = ""
+        if not hostname:
+            raise ServiceError("forbidden_host", "已拒绝未授权的 Host 访问", 403)
+        if hostname in LOOPBACK_HOSTS or hostname in self.server.allowed_hosts:
+            return
+        if not self.server.is_loopback_bind:
+            bind = self.server.bind_host.lower()
+            if hostname == bind:
+                return
+            if bind in ("0.0.0.0", "::"):
+                try:
+                    ipaddress.ip_address(hostname)
+                    return
+                except ValueError:
+                    pass
+                if hostname.endswith(".ts.net") or hostname.endswith(".local"):
+                    return
+                if hostname == self.server.hostname:
+                    return
+        raise ServiceError("forbidden_host", "已拒绝未授权的 Host 访问", 403)
 
     def _guard_origin(self):
         origin = self.headers.get("Origin")
@@ -99,8 +129,39 @@ class MediaKingRequestHandler(BaseHTTPRequestHandler):
             return
         host = self.headers.get("Host", "")
         o = urlsplit(origin)
-        if o.scheme != "http" or o.netloc.lower() != host.lower():
+        if o.scheme not in ("http", "https") or o.netloc.lower() != host.lower():
             raise ServiceError("forbidden_origin", "已拒绝跨站请求", 403)
+
+    def _is_loopback_client(self) -> bool:
+        return self.client_address[0] in ("127.0.0.1", "::1", "::ffff:127.0.0.1")
+
+    def _is_authenticated(self) -> bool:
+        if not self.server.auth_enabled:
+            return True
+        pwd_bytes = self.server.password.encode("utf-8")
+        auth = self.headers.get("Authorization") or ""
+        if auth.lower().startswith("bearer "):
+            token = auth[7:].strip()
+            if hmac.compare_digest(token.encode("utf-8"), pwd_bytes):
+                return True
+        hdr_token = (self.headers.get("X-MediaKing-Token") or "").strip()
+        if hdr_token and hmac.compare_digest(hdr_token.encode("utf-8"), pwd_bytes):
+            return True
+        raw_cookie = self.headers.get("Cookie")
+        if raw_cookie:
+            try:
+                jar = SimpleCookie()
+                jar.load(raw_cookie)
+                morsel = jar.get(_SESSION_COOKIE)
+                if morsel and hmac.compare_digest(morsel.value, self.server.session_token):
+                    return True
+            except Exception:  # noqa: BLE001
+                return False
+        return False
+
+    def _require_auth(self):
+        if not self._is_authenticated():
+            raise ServiceError("unauthorized", "请输入访问口令", 401)
 
     def _read_json(self) -> dict:
         ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
@@ -152,13 +213,80 @@ class MediaKingRequestHandler(BaseHTTPRequestHandler):
     def do_HEAD(self):
         self.do_GET()
 
+    def _handle_login(self, body: dict):
+        if not self.server.auth_enabled:
+            self._send_json(200, {"ok": True})
+            return
+        ip = self.client_address[0]
+        now = time.monotonic()
+        with self.server._auth_lock:
+            failures = [t for t in self.server._login_failures.get(ip, ()) if now - t < _LOGIN_WINDOW_SECONDS]
+            if len(failures) >= _LOGIN_MAX_FAILURES:
+                self.server._login_failures[ip] = failures
+                raise ServiceError("too_many_attempts", "口令尝试过于频繁，请 1 分钟后再试", 429)
+            submitted = body.get("password")
+            ok = isinstance(submitted, str) and hmac.compare_digest(
+                submitted.encode("utf-8"), self.server.password.encode("utf-8")
+            )
+            if not ok:
+                failures.append(now)
+                self.server._login_failures[ip] = failures
+                raise ServiceError("invalid_password", "访问口令不正确", 401)
+            self.server._login_failures.pop(ip, None)
+        cookie = f"{_SESSION_COOKIE}={self.server.session_token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000"
+        self._send_json(200, {"ok": True}, extra_headers={"Set-Cookie": cookie})
+
+    def _handle_upload(self, parsed):
+        self._require_auth()
+        if self.headers.get("X-MediaKing-Upload") != "1":
+            raise ServiceError("missing_upload_header", "缺少上传安全校验头 X-MediaKing-Upload", 400)
+        try:
+            length = int(self.headers.get("Content-Length") or "0")
+        except ValueError:
+            raise ServiceError("invalid_length", "无效的 Content-Length", 400) from None
+        qs = parse_qs(parsed.query)
+        raw_name = (qs.get("name") or [None])[0]
+        if raw_name is None:
+            raw_name = unquote(self.headers.get("X-Filename") or "")
+        mtime_raw = (qs.get("mtime") or [None])[0]
+        mtime = None
+        if mtime_raw is not None:
+            try:
+                mtime = float(mtime_raw)
+            except ValueError:
+                mtime = None
+        trigger_index = ((qs.get("index") or ["1"])[0]) != "0"
+        res = self.server.service.upload_media(
+            filename=raw_name, stream=self.rfile, content_length=length,
+            mtime=mtime, trigger_index=trigger_index,
+        )
+        self._send_json(201, res)
+
     def do_POST(self):
         try:
             self._guard_host()
             self._guard_origin()
-            path = urlsplit(self.path).path
-            if path not in ("/api/search", "/api/search-text", "/api/index", "/api/ocr", "/api/jobs/control", "/api/shutdown"):
+            parsed = urlsplit(self.path)
+            path = parsed.path
+            routes = (
+                "/api/login", "/api/logout", "/api/upload",
+                "/api/search", "/api/search-text", "/api/index", "/api/ocr",
+                "/api/jobs/control", "/api/settings/auto-index", "/api/shutdown",
+            )
+            if path not in routes:
                 raise ServiceError("not_found", "接口不存在", 404)
+            if path == "/api/upload":
+                self._handle_upload(parsed)
+                return
+            if path == "/api/logout":
+                cookie = f"{_SESSION_COOKIE}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0"
+                self._send_json(200, {"ok": True}, extra_headers={"Set-Cookie": cookie})
+                return
+            if path == "/api/login":
+                self._handle_login(self._read_json())
+                return
+
+            self._require_auth()
             body = self._read_json()
             service: MediaService = self.server.service
             if path == "/api/search":
@@ -183,11 +311,15 @@ class MediaKingRequestHandler(BaseHTTPRequestHandler):
             elif path == "/api/jobs/control":
                 job = service.control_job(body.get("id"), body.get("action"))
                 self._send_json(200, {"job": job})
+            elif path == "/api/settings/auto-index":
+                self._send_json(200, {"auto_index": service.set_auto_index(body.get("minutes"))})
             elif path == "/api/index":
                 folders = body.get("folders", body.get("folder"))
                 job = service.start_index(folders)
                 self._send_json(202, {"job": job})
-            else:  # /api/shutdown — lets the windowed app be stopped from its own UI
+            else:  # /api/shutdown — lets the local windowed app be stopped from its own UI
+                if not self._is_loopback_client():
+                    raise ServiceError("forbidden_remote_shutdown", "远程连接时不允许关闭主机服务", 403)
                 self._send_json(200, {"ok": True, "message": "MediaKing 已退出，可以关闭此页面。"})
                 self.close_connection = True
                 threading.Timer(0.08, self.server.shutdown).start()
@@ -211,18 +343,30 @@ class MediaKingRequestHandler(BaseHTTPRequestHandler):
         elif path.startswith("/static/"):
             self._serve_static(unquote(path[len("/static/"):]))
         elif path == "/api/health":
-            self._send_json(200, {"ok": True, "app": "MediaKing", "version": __version__})
+            self._send_json(200, {
+                "ok": True,
+                "app": "MediaKing",
+                "version": __version__,
+                "auth_required": self.server.auth_enabled,
+                "authenticated": self._is_authenticated(),
+                "remote": not self._is_loopback_client(),
+            })
         elif path == "/api/stats":
+            self._require_auth()
             self._send_json(200, service.stats())
         elif path == "/api/jobs/current":
+            self._require_auth()
             self._send_json(200, service.queue_status())
         elif path.startswith("/api/jobs/"):
+            self._require_auth()
             job_id = unquote(path[len("/api/jobs/"):]).strip("/")
             self._send_json(200, {"job": service.job_status(job_id)})
         elif path.startswith("/api/thumb/"):
+            self._require_auth()
             media_id = self._parse_id(path[len("/api/thumb/"):])
             self._serve_thumb(media_id, qs)
         elif path.startswith("/api/media/"):
+            self._require_auth()
             media_id = self._parse_id(path[len("/api/media/"):])
             self._serve_media(media_id)
         else:
@@ -260,6 +404,21 @@ class MediaKingRequestHandler(BaseHTTPRequestHandler):
         self._send_bytes(200, data, "image/jpeg", cache_control="private, max-age=3600",
                          extra_headers={"Content-Disposition": "inline"})
 
+    def _parse_range(self, header: str, size: int) -> tuple[int, int] | None:
+        m = _RANGE_RE.match(header.strip())
+        if not m or (not m.group(1) and not m.group(2)):
+            return None
+        if not m.group(1):
+            suffix = int(m.group(2))
+            if suffix <= 0:
+                return None
+            return max(0, size - suffix), size - 1
+        start = int(m.group(1))
+        end = int(m.group(2)) if m.group(2) else size - 1
+        if start >= size or end < start:
+            return None
+        return start, min(end, size - 1)
+
     def _serve_media(self, media_id: int):
         rec = self.server.service.engine.media_record(media_id)
         if rec is None:
@@ -270,20 +429,46 @@ class MediaKingRequestHandler(BaseHTTPRequestHandler):
         ctype = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
         size = path.stat().st_size
         filename = quote(path.name)
-        self.send_response(200)
+        range_header = self.headers.get("Range")
+        start, end, status = 0, size - 1, 200
+        if range_header and size > 0:
+            byte_range = self._parse_range(range_header, size)
+            if byte_range is None:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{size}")
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Content-Length", "0")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.end_headers()
+                return
+            start, end = byte_range
+            status = 206
+        content_length = (end - start + 1) if size > 0 else 0
+
+        self.send_response(status)
         self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(size))
+        self.send_header("Content-Length", str(content_length))
+        self.send_header("Accept-Ranges", "bytes")
+        if status == 206:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
         self.send_header("Cache-Control", "private, max-age=300")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Content-Disposition", f"inline; filename*=UTF-8''{filename}")
         self.end_headers()
-        if self.command == "HEAD":
+        if self.command == "HEAD" or content_length == 0:
             return
+        remaining = content_length
         try:
             with path.open("rb") as f:
-                while chunk := f.read(256 * 1024):
+                if start:
+                    f.seek(start)
+                while remaining > 0:
+                    chunk = f.read(min(256 * 1024, remaining))
+                    if not chunk:
+                        break
                     self.wfile.write(chunk)
+                    remaining -= len(chunk)
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             pass
 
@@ -292,9 +477,36 @@ class MediaKingHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
 
-    def __init__(self, address, handler, service: MediaService):
+    def __init__(self, address, handler, service: MediaService,
+                 *, password: str | None = None, allow_no_auth: bool = False,
+                 allowed_hosts: Iterable[str] = ()):
         self.service = service
+        self.bind_host = address[0]
+        self.is_loopback_bind = self.bind_host.lower() in LOOPBACK_HOSTS
+        pwd = (password or "").strip()
+        if not self.is_loopback_bind and not pwd and not allow_no_auth:
+            raise ValueError(
+                f"绑定非本机地址 ({self.bind_host}) 时必须设置访问口令（--password 或环境变量 "
+                "MEDIAKING_PASSWORD）；若确认处于私有网络可显式传 --allow-no-auth"
+            )
+        self.password = pwd
+        self.auth_enabled = bool(pwd)
+        self._cookie_secret = secrets.token_bytes(32) if self.auth_enabled else b""
+        self.session_token = (
+            hmac.new(self._cookie_secret, pwd.encode("utf-8"), hashlib.sha256).hexdigest()
+            if self.auth_enabled else ""
+        )
+        self.allowed_hosts = {h.strip().lower() for h in allowed_hosts if h and h.strip()} | set(config.ALLOWED_HOSTS)
+        self.hostname = socket.gethostname().lower()
+        self._auth_lock = threading.Lock()
+        self._login_failures: dict[str, list[float]] = {}
         super().__init__(address, handler)
+
+    def server_close(self):
+        try:
+            self.service.close()
+        finally:
+            super().server_close()
 
     def handle_error(self, request, client_address):
         # ThreadingHTTPServer prints tracebacks for escaped exceptions, including benign
@@ -305,25 +517,64 @@ class MediaKingHTTPServer(ThreadingHTTPServer):
         super().handle_error(request, client_address)
 
 
+def _local_ipv4_addresses() -> list[str]:
+    found: set[str] = set()
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ip = info[4][0]
+            if not ip.startswith("127.") and not ip.startswith("169.254."):
+                found.add(ip)
+    except OSError:
+        pass
+    return sorted(found)
+
+
 def create_server(*, service: MediaService | None = None, db_path: str | Path | None = None,
-                  model_name: str | None = None, port: int = 8765) -> MediaKingHTTPServer:
-    """Build a loopback-only server (useful for tests with port=0)."""
+                  model_name: str | None = None, port: int = 8765, host: str = "127.0.0.1",
+                  password: str | None = None, allow_no_auth: bool = False,
+                  allowed_hosts: Iterable[str] = (),
+                  auto_index_minutes: int | None = None) -> MediaKingHTTPServer:
+    """Build a MediaKing HTTP server (loopback-only by default; useful for tests with port=0)."""
     if service is None:
-        service = MediaService(db_path=db_path, model_name=model_name)
-    return MediaKingHTTPServer(("127.0.0.1", int(port)), MediaKingRequestHandler, service)
+        service = MediaService(db_path=db_path, model_name=model_name,
+                               auto_index_minutes=auto_index_minutes)
+    return MediaKingHTTPServer(
+        (host, int(port)), MediaKingRequestHandler, service,
+        password=password, allow_no_auth=allow_no_auth, allowed_hosts=allowed_hosts,
+    )
 
 
 def serve_app(*, db_path: str | Path | None = None, port: int = 8765,
-              open_browser: bool = False, model_name: str | None = None) -> int:
-    """Run the local Web App until Ctrl+C."""
-    server = create_server(db_path=db_path, model_name=model_name, port=port)
+              open_browser: bool = False, model_name: str | None = None,
+              host: str = "127.0.0.1", password: str | None = None,
+              allow_no_auth: bool = False, allowed_hosts: Iterable[str] = (),
+              auto_index_minutes: int | None = None) -> int:
+    """Run the local/private-network Web App until Ctrl+C."""
+    server = create_server(
+        db_path=db_path, model_name=model_name, port=port, host=host,
+        password=password, allow_no_auth=allow_no_auth, allowed_hosts=allowed_hosts,
+        auto_index_minutes=auto_index_minutes,
+    )
     actual_port = server.server_address[1]
-    url = f"http://127.0.0.1:{actual_port}/"
-    print(f"MediaKing 本地应用：{url}")
-    print(f"索引数据库：{server.service.engine.db_path}")
-    print("仅监听本机回环地址 (127.0.0.1)，不会把照片或索引发送到网络。Ctrl+C 退出。", flush=True)
+    local_url = f"http://127.0.0.1:{actual_port}/"
+    print(f"MediaKing 本地应用：{local_url}")
+    if server.is_loopback_bind:
+        print("仅监听本机回环地址 (127.0.0.1)，不会把照片或索引发送到网络。Ctrl+C 退出。")
+    else:
+        print(f"监听地址：{host}:{actual_port}（{'已开启口令保护' if server.auth_enabled else '未开启口令保护'}）")
+        if host in ("0.0.0.0", "::"):
+            for ip in _local_ipv4_addresses():
+                print(f"局域网 / Tailscale 可访问：http://{ip}:{actual_port}/")
+        else:
+            print(f"远程访问地址：http://{host}:{actual_port}/")
+        print("照片与索引仍只保存在本机。Ctrl+C 退出。")
+    auto_mins = server.service.auto_index_status()["minutes"]
+    if auto_mins > 0:
+        print(f"后台自动增量索引：每 {auto_mins} 分钟巡检一次", flush=True)
+    else:
+        print("后台自动增量索引：已关闭（可在「相册与索引」中开启）", flush=True)
     if open_browser:
-        threading.Timer(0.4, lambda: webbrowser.open(url)).start()
+        threading.Timer(0.4, lambda: webbrowser.open(local_url)).start()
     try:
         server.serve_forever(poll_interval=0.3)
     except KeyboardInterrupt:

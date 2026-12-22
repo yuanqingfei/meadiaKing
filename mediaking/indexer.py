@@ -154,6 +154,7 @@ def _run_ocr(db: DB, stats: dict, emit: Callable[[dict], None]) -> None:
 def index_folder(root: Path, db: DB, model_name: str = config.MODEL_NAME, batch_size: int = 32,
                  prune: bool = True, progress: Callable[[dict], None] | None = None,
                  *, allow_large_prune: bool = False, defer_ocr: bool = False,
+                 min_file_age: float = 0.0,
                  checkpoint: Callable[[], None] = lambda: None) -> dict:
     """Index a folder incrementally.
 
@@ -185,6 +186,8 @@ def index_folder(root: Path, db: DB, model_name: str = config.MODEL_NAME, batch_
     seen: set[str] = set()
     todo: list[tuple[Path, str]] = []
     scan_errors = 0
+    scan_now = time.time()
+    deferred = 0
 
     def scan_error(exc):
         nonlocal scan_errors
@@ -207,6 +210,9 @@ def index_folder(root: Path, db: DB, model_name: str = config.MODEL_NAME, batch_
         if old and old[1] == st.st_mtime and old[2] == st.st_size and old[4] in (None, key):
             if key and old[4] is None:
                 key_updates.append((key, old[0]))
+            continue
+        if min_file_age > 0 and 0 <= (scan_now - st.st_mtime) < min_file_age:
+            deferred += 1
             continue
         if not old and key and existing:
             candidates.append((path, kind, rp, key))
@@ -248,7 +254,7 @@ def index_folder(root: Path, db: DB, model_name: str = config.MODEL_NAME, batch_
 
     stats = {"scanned": len(seen), "new_or_changed": len(todo), "photos": 0, "videos": 0, "audios": 0,
              "skipped": 0, "removed": 0, "excluded_screen": 0, "reclassified": 0,
-             "ocr_processed": 0, "ocr_with_text": 0}
+             "ocr_processed": 0, "ocr_with_text": 0, "deferred": deferred}
     stats["moved"] = moved
     stats["protected"] = 0
     if prune:

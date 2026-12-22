@@ -19,8 +19,11 @@
         </span>
       </a>
       <div class="topbar-actions">
-        <span class="local-badge"><span class="local-dot" aria-hidden="true"></span>全程本机运行</span>
+        <span class="local-badge" id="localBadge"><span class="local-dot" aria-hidden="true"></span><span id="localBadgeText">全程本机运行</span></span>
+        <button class="btn btn-ghost" id="uploadBtn" type="button" title="从手机或本机上传照片、视频、音频并自动建立索引">上传媒体</button>
+        <input id="uploadInput" type="file" multiple accept="image/*,video/*,audio/*" hidden>
         <button class="btn btn-ghost" id="openIndexBtn" type="button">相册与索引</button>
+        <button class="btn btn-quiet" id="logoutBtn" type="button" hidden>退出登录</button>
         <button class="btn btn-quiet" id="quitBtn" type="button" title="停止本地服务并退出">退出</button>
       </div>
     </header>
@@ -191,6 +194,18 @@
         <div id="queueList" aria-label="后台任务"></div>
       </div>
 
+      <div class="auto-index-row">
+        <label class="field-label-inline" for="autoIndexSelect">后台自动增量索引</label>
+        <select id="autoIndexSelect">
+          <option value="0">关闭（仅手动点击更新）</option>
+          <option value="5">每 5 分钟自动巡检</option>
+          <option value="15">每 15 分钟自动巡检</option>
+          <option value="30">每 30 分钟自动巡检</option>
+          <option value="60">每 60 分钟自动巡检</option>
+        </select>
+        <span id="autoIndexHint" class="muted">适合配合 Syncthing 或手机上传自动入库</span>
+      </div>
+
       <div id="videoCapability" class="capability-note" hidden></div>
 
       <div class="dialog-note">
@@ -236,6 +251,17 @@
       <h2>MediaKing 已退出</h2>
       <p>本地服务已经停止，现在可以关闭这个页面了。</p>
     </div>
+  </div>
+  <div id="loginScreen" class="exit-screen" hidden>
+    <form id="loginForm" class="exit-card login-card" autocomplete="on">
+      <div class="brand-mark login-mark" aria-hidden="true">M</div>
+      <h2>输入访问口令</h2>
+      <p>此相册已开启访问保护，验证通过后可在当前浏览器直接使用。</p>
+      <input id="loginPassword" type="password" autocomplete="current-password"
+             placeholder="访问口令" required>
+      <p id="loginError" class="login-error" hidden></p>
+      <button class="btn btn-primary login-submit" id="loginBtn" type="submit">进入相册</button>
+    </form>
   </div>
   <script src="/static/app.js"></script>
 </body>

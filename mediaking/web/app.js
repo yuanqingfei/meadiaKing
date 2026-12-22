@@ -73,6 +73,47 @@
     state.toastTimer = setTimeout(() => { el.hidden = true; }, isError ? 6000 : 3800);
   }
 
+  function showLoginScreen(message = "") {
+    const screen = $id("loginScreen");
+    screen.hidden = false;
+    const errEl = $id("loginError");
+    if (message) {
+      errEl.textContent = message;
+      errEl.hidden = false;
+    } else {
+      errEl.hidden = true;
+    }
+    setTimeout(() => $id("loginPassword").focus(), 20);
+  }
+
+  function hideLoginScreen() {
+    $id("loginScreen").hidden = true;
+    $id("loginError").hidden = true;
+    $id("loginPassword").value = "";
+  }
+
+  function renderAutoIndex(info) {
+    if (!info) return;
+    const select = $id("autoIndexSelect");
+    const mins = Number(info.minutes || 0);
+    const key = String(mins);
+    if (!Array.from(select.options).some((opt) => opt.value === key)) {
+      const opt = document.createElement("option");
+      opt.value = key;
+      opt.textContent = `每 ${mins} 分钟自动巡检`;
+      select.appendChild(opt);
+    }
+    if (document.activeElement !== select) select.value = key;
+    const hint = $id("autoIndexHint");
+    if (mins > 0) {
+      hint.textContent = info.last_check_at
+        ? `上次巡检：${fmtClock(info.last_check_at)} · 每 ${mins} 分钟自动增量扫描`
+        : `已开启，每 ${mins} 分钟自动巡检一次`;
+    } else {
+      hint.textContent = "适合配合 Syncthing 或手机上传自动入库";
+    }
+  }
+
   async function requestJson(path, options = {}) {
     let res;
     try {
@@ -90,6 +131,9 @@
       const err = new Error(message);
       err.status = res.status;
       err.code = data && data.error ? data.error.code : null;
+      if (res.status === 401 && path !== "/api/login" && path !== "/api/health") {
+        showLoginScreen();
+      }
       throw err;
     }
     if (data === null) throw new Error("本机服务返回了无法解析的数据。");
@@ -117,6 +161,7 @@
     $id("statModel").title = stats.model || "";
     $id("dbInfo").textContent = stats.db_path || "—";
     $id("dbInfoFooter").textContent = stats.db_path ? `索引：${stats.db_path}` : "";
+    renderAutoIndex(stats.auto_index);
     const excluded = Number(stats.excluded_screen || 0);
     const excludedNote = $id("excludedNote");
     if (excluded > 0) {
@@ -874,7 +919,8 @@
       row.className = "dialog-actions";
       const name = document.createElement("span");
       const status = jobLabels[job.state] || (job.state === "queued" ? "排队中" : "运行中");
-      name.textContent = status + " · " + (job.kind === "ocr" ? "图片文字识别" : job.folders.join("、"));
+      const prefix = job.auto ? "自动巡检 · " : "";
+      name.textContent = prefix + status + " · " + (job.kind === "ocr" ? "图片文字识别" : job.folders.join("、"));
       row.append(name);
       function actionButton(action, text) {
         const button = document.createElement("button");
@@ -902,6 +948,7 @@
     state.jobTimer = setTimeout(async () => {
       try {
         const data = await requestJson("/api/jobs/current");
+        renderAutoIndex(data.auto_index);
         const previous = state.job;
         const job = data.job;
         state.job = job;
@@ -918,7 +965,7 @@
         }
       } catch (err) {
         showToast(err.message || String(err), true);
-        if (isActive(state.job)) schedulePoll(3000);
+        if (err.status !== 401 && isActive(state.job)) schedulePoll(3000);
       }
     }, delay);
   }
@@ -965,6 +1012,143 @@
     }
   }
 
+  async function uploadFiles(fileList) {
+    const files = Array.from(fileList || []);
+    if (!files.length) return;
+    const btn = $id("uploadBtn");
+    const oldLabel = btn.textContent;
+    btn.disabled = true;
+    let uploaded = 0;
+    let duplicates = 0;
+    let failed = 0;
+    let lastJob = null;
+    try {
+      for (let i = 0; i < files.length; i++) {
+        const f = files[i];
+        btn.textContent = `上传中 ${i + 1}/${files.length}…`;
+        const triggerIndex = i === files.length - 1 ? "1" : "0";
+        const mtime = f.lastModified ? Math.floor(f.lastModified / 1000) : "";
+        const qs = new URLSearchParams({ name: f.name, index: triggerIndex });
+        if (mtime) qs.set("mtime", String(mtime));
+        let res;
+        try {
+          res = await fetch(`/api/upload?${qs.toString()}`, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/octet-stream",
+              "X-MediaKing-Upload": "1",
+            },
+            body: f,
+          });
+        } catch (_err) {
+          failed++;
+          showToast(`上传 ${f.name} 失败：网络连接中断。`, true);
+          continue;
+        }
+        let data = null;
+        try { data = await res.json(); } catch (_err) { data = null; }
+        if (res.status === 401) {
+          showLoginScreen();
+          return;
+        }
+        if (!res.ok) {
+          failed++;
+          const msg = (data && data.error && data.error.message) || `HTTP ${res.status}`;
+          showToast(`上传 ${f.name} 失败：${msg}`, true);
+          continue;
+        }
+        if (data && data.duplicate) duplicates++;
+        else uploaded++;
+        if (data && data.job) lastJob = data.job;
+      }
+      if (uploaded || duplicates) {
+        const parts = [];
+        if (uploaded) parts.push(`已上传 ${uploaded} 个文件`);
+        if (duplicates) parts.push(`跳过 ${duplicates} 个重复文件`);
+        if (failed) parts.push(`${failed} 个失败`);
+        if (lastJob) parts.push("正在后台增量索引…");
+        showToast(parts.join("，"), failed > 0);
+      }
+      if (lastJob) {
+        state.job = lastJob;
+        schedulePoll(0);
+      } else {
+        await refreshStats();
+      }
+    } finally {
+      $id("uploadInput").value = "";
+      btn.disabled = false;
+      btn.textContent = oldLabel;
+    }
+  }
+
+  async function saveAutoIndex() {
+    const minutes = Number($id("autoIndexSelect").value || 0);
+    try {
+      const data = await postJson("/api/settings/auto-index", { minutes });
+      renderAutoIndex(data.auto_index);
+      showToast(minutes > 0 ? `已开启：每 ${minutes} 分钟自动增量索引` : "已关闭后台自动增量索引");
+    } catch (err) {
+      showToast(err.message || String(err), true);
+    }
+  }
+
+  async function handleLogin(ev) {
+    ev.preventDefault();
+    const pwd = $id("loginPassword").value;
+    if (!pwd) return;
+    const btn = $id("loginBtn");
+    btn.disabled = true;
+    try {
+      await postJson("/api/login", { password: pwd });
+      hideLoginScreen();
+      await loadAppData();
+    } catch (err) {
+      const errEl = $id("loginError");
+      errEl.textContent = err.message || "访问口令不正确";
+      errEl.hidden = false;
+      $id("loginPassword").select();
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  async function handleLogout() {
+    try {
+      await postJson("/api/logout", {});
+    } catch (_err) { /* ignore */ }
+    clearTimeout(state.jobTimer);
+    showLoginScreen();
+  }
+
+  async function loadAppData() {
+    try {
+      await refreshStats();
+    } catch (err) {
+      if (err.status === 401) return;
+      showToast(err.message || String(err), true);
+    }
+
+    const query = new URLSearchParams(location.search).get("q");
+    if (query && state.stats && state.stats.total > 0) {
+      $id("query").value = query;
+      runSearch(query);
+    }
+
+    try {
+      const data = await requestJson("/api/jobs/current");
+      renderAutoIndex(data.auto_index);
+      const job = data.job;
+      if (isActive(job)) {
+        state.job = job;
+        renderQueue(data.jobs || [], data.memory, job);
+        renderJob(job);
+        openIndexDialog();
+        schedulePoll();
+      }
+    } catch (_err) { /* no job yet / server just started */ }
+  }
+
   // ---------------------------------------------------------------- events / startup
   function bindEvents() {
     $id("searchForm").addEventListener("submit", (ev) => {
@@ -1002,6 +1186,21 @@
     });
 
     $id("loadMoreBtn").addEventListener("click", loadMoreResults);
+
+    $id("uploadBtn").addEventListener("click", () => {
+      if (!state.stats || !Array.isArray(state.stats.folders) || !state.stats.folders.length) {
+        openIndexDialog();
+        showToast("请先添加并索引一个相册文件夹，上传的媒体将保存在该目录下。");
+        return;
+      }
+      $id("uploadInput").click();
+    });
+    $id("uploadInput").addEventListener("change", (ev) => {
+      uploadFiles(ev.target.files);
+    });
+    $id("autoIndexSelect").addEventListener("change", saveAutoIndex);
+    $id("loginForm").addEventListener("submit", handleLogin);
+    $id("logoutBtn").addEventListener("click", handleLogout);
 
     $id("openIndexBtn").addEventListener("click", openIndexDialog);
     $id("emptyIndexBtn").addEventListener("click", openIndexDialog);
@@ -1055,32 +1254,24 @@
       $id("collapseBursts").checked = savedCollapse;
     } catch (_err) { /* ignore */ }
     bindEvents();
-    requestJson("/api/health").then((health) => {
+    let health = null;
+    try {
+      health = await requestJson("/api/health");
       if (health && health.version) $id("versionInfo").textContent = `MediaKing v${health.version}`;
-    }).catch(() => {});
-    try {
-      await refreshStats();
-    } catch (err) {
-      showToast(err.message || String(err), true);
-    }
-
-    const query = new URLSearchParams(location.search).get("q");
-    if (query && state.stats && state.stats.total > 0) {
-      $id("query").value = query;
-      runSearch(query);
-    }
-
-    try {
-      const data = await requestJson("/api/jobs/current");
-      const job = data.job;
-      if (isActive(job)) {
-        state.job = job;
-        renderQueue(data.jobs || [], data.memory, job);
-        renderJob(job);
-        openIndexDialog();
-        schedulePoll();
+      if (health && health.remote) {
+        $id("quitBtn").hidden = true;
+        $id("localBadgeText").textContent = "私有直连 · 本机存储";
       }
-    } catch (_err) { /* no job yet / server just started */ }
+      if (health && health.auth_required) {
+        $id("logoutBtn").hidden = false;
+      }
+    } catch (_err) { /* proceed to load */ }
+
+    if (health && health.auth_required && !health.authenticated) {
+      showLoginScreen();
+      return;
+    }
+    await loadAppData();
   }
 
   init();
