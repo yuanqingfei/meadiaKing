@@ -10,7 +10,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from .metadata import find_ffmpeg, load_image
+from .metadata import find_ffmpeg, jpeg_frame_filter, load_image
 
 CSS = """
 :root{--bg:#0f1115;--card:#181b22;--muted:#8b93a7;--fg:#e8ebf2;--acc:#f5b041}
@@ -39,7 +39,8 @@ def thumb_jpeg(rec: dict, t: float | None = None, size: int = 360) -> bytes:
                 if not ffmpeg:
                     raise RuntimeError("未找到 ffmpeg，无法生成视频缩略图")
                 subprocess.run([ffmpeg, "-v", "error", "-ss", f"{t or 0:.2f}", "-i", rec["path"],
-                                "-frames:v", "1", str(out)], check=True, timeout=30)
+                                "-vf", jpeg_frame_filter(size), "-frames:v", "1", str(out)],
+                               check=True, timeout=30, stdin=subprocess.DEVNULL)
                 im = load_image(out, size)
         else:
             im = load_image(Path(rec["path"]), size)

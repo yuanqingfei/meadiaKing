@@ -15,7 +15,7 @@ from .db import DB
 from .embed import get_embedder
 from .geo import Gazetteer
 from .metadata import (
-    MediaMeta, file_mtime_dt, find_ffmpeg, have_ffmpeg, load_image, read_image_meta,
+    MediaMeta, file_mtime_dt, find_ffmpeg, have_ffmpeg, jpeg_frame_filter, load_image, read_image_meta,
     read_audio_meta, read_video_meta,
 )
 from .ocr import backfill as ocr_backfill, pending_count as ocr_pending_count
@@ -71,13 +71,15 @@ def extract_frames(path: Path, duration: float | None):
         interval = max(interval, duration / config.VIDEO_MAX_FRAMES)
     frames = []
     with tempfile.TemporaryDirectory() as td:
-        cmd = [ffmpeg, "-v", "error", "-i", str(path), "-vf", f"fps=1/{interval:.3f},scale=448:-2",
+        convert = jpeg_frame_filter(448)
+        cmd = [ffmpeg, "-v", "error", "-i", str(path), "-vf", f"fps=1/{interval:.3f},{convert}",
                "-frames:v", str(config.VIDEO_MAX_FRAMES), f"{td}/f_%04d.jpg"]
         subprocess.run(cmd, check=True, timeout=120, stdin=subprocess.DEVNULL)
         files = sorted(Path(td).glob("f_*.jpg"))
         if not files:  # very short clip: grab the first frame
             subprocess.run(
-                [ffmpeg, "-v", "error", "-i", str(path), "-frames:v", "1", f"{td}/f_0001.jpg"],
+                [ffmpeg, "-v", "error", "-i", str(path), "-vf", convert,
+                 "-frames:v", "1", f"{td}/f_0001.jpg"],
                 check=True, timeout=120, stdin=subprocess.DEVNULL,
             )
             files = sorted(Path(td).glob("f_*.jpg"))

@@ -13,6 +13,11 @@ from pathlib import Path
 
 from PIL import Image, ImageOps
 
+
+def jpeg_frame_filter(width: int) -> str:
+    """Convert limited-range video to full-range JPEG before MJPEG encoding."""
+    return f"scale={width}:-2:out_range=full,format=yuvj420p"
+
 try:  # HEIC/HEIF support (iPhone photos)
     from pillow_heif import register_heif_opener
 
