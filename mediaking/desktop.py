@@ -115,7 +115,12 @@ def main() -> int:
         except ValueError:
             port = 0
         open_browser = os.environ.get("MEDIAKING_NO_BROWSER") != "1"
-        serve_app(db_path=None, port=port, open_browser=open_browser)
+        auto_mins = config.AUTO_INDEX_MINUTES if "MEDIAKING_AUTO_INDEX_MINUTES" in os.environ else None
+        serve_app(
+            db_path=None, port=port, open_browser=open_browser,
+            host=config.BIND_HOST, password=config.ACCESS_PASSWORD or None,
+            allow_no_auth=config.ALLOW_NO_AUTH, auto_index_minutes=auto_mins,
+        )
         return 0
     except KeyboardInterrupt:
         return 0

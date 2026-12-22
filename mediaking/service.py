@@ -5,14 +5,16 @@ and job state here means a future desktop/mobile client can reuse the same contr
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import re
 import tempfile
 import time
 import threading
 import traceback
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields as dataclass_fields
 from datetime import datetime
 from pathlib import Path
 
@@ -22,6 +24,17 @@ from . import config, ocr
 from .db import DB
 from .engine import MediaEngine
 from .search import search_confidence, search_confidence_for_page
+
+_BAD_FILENAME_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
+_MEDIA_EXT = config.IMAGE_EXT | config.VIDEO_EXT | config.AUDIO_EXT
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        while chunk := f.read(256 * 1024):
+            h.update(chunk)
+    return h.hexdigest()
 
 
 class ServiceError(Exception):
@@ -59,6 +72,8 @@ class Job:
     progress: dict = field(default_factory=dict)
     stats: dict | None = None
     error: str | None = None
+    auto: bool = False
+    min_file_age: float = 0.0
 
     def to_dict(self) -> dict:
         return {
@@ -74,13 +89,19 @@ class Job:
             "progress": dict(self.progress),
             "stats": self.stats,
             "error": self.error,
+            "auto": bool(self.auto),
+            "min_file_age": float(self.min_file_age),
         }
+
+
+_JOB_FIELDS = {f.name for f in dataclass_fields(Job)}
 
 
 class MediaService:
     """Application service used by HTTP (and any other future client)."""
 
-    def __init__(self, db_path: str | Path | None = None, model_name: str | None = None):
+    def __init__(self, db_path: str | Path | None = None, model_name: str | None = None,
+                 *, auto_index_minutes: int | None = None):
         self.engine = MediaEngine(db_path)
         self.model_name = model_name
         self._lock = threading.RLock()
@@ -88,10 +109,17 @@ class MediaService:
         self._peak_rss = 0
         self._jobs: dict[str, Job] = {}
         self._active_job_id: str | None = None
+        self._stop_event = threading.Event()
+        self._auto_wake = threading.Event()
+        self._auto_thread: threading.Thread | None = None
+        self._last_auto_check: str | None = None
+        self._auto_index_minutes = self._init_auto_index_minutes(auto_index_minutes)
+
         self._queue_file = self.engine.db_path.with_name(self.engine.db_path.name + ".jobs.json")
         if self._queue_file.exists():
             with self._lock:
-                for data in json.loads(self._queue_file.read_text(encoding="utf-8")):
+                for raw in json.loads(self._queue_file.read_text(encoding="utf-8")):
+                    data = {k: v for k, v in raw.items() if k in _JOB_FIELDS}
                     job = Job(**data)
                     if job.state in ("running", "pausing"):
                         job.state = "paused"
@@ -99,10 +127,142 @@ class MediaService:
                         job.state = "cancelled"
                     self._jobs[job.id] = job
                 self._dispatch()
+        if self._auto_index_minutes > 0:
+            self._ensure_auto_thread()
+
+    @staticmethod
+    def _validate_auto_minutes(minutes) -> int:
+        if isinstance(minutes, bool):
+            raise ServiceError("invalid_interval", "自动索引间隔必须是 0 到 1440 之间的整数分钟")
+        try:
+            value = int(minutes)
+        except (TypeError, ValueError):
+            raise ServiceError("invalid_interval", "自动索引间隔必须是 0 到 1440 之间的整数分钟") from None
+        if not (0 <= value <= 1440):
+            raise ServiceError("invalid_interval", "自动索引间隔必须是 0 到 1440 之间的整数分钟")
+        return value
+
+    def _init_auto_index_minutes(self, override: int | None) -> int:
+        if override is not None:
+            value = self._validate_auto_minutes(override)
+            db = DB(self.engine.db_path)
+            try:
+                db.set_kv("auto_index_minutes", str(value))
+            finally:
+                db.conn.close()
+            return value
+        if self.engine.db_path.exists():
+            db = DB(self.engine.db_path)
+            try:
+                stored = db.get_kv("auto_index_minutes")
+            finally:
+                db.conn.close()
+            if stored is not None:
+                try:
+                    value = int(stored)
+                    if 0 <= value <= 1440:
+                        return value
+                except ValueError:
+                    pass
+        return max(0, min(1440, int(config.AUTO_INDEX_MINUTES)))
+
+    def close(self) -> None:
+        self._stop_event.set()
+        self._auto_wake.set()
+        t = self._auto_thread
+        if t is not None and t.is_alive():
+            t.join(timeout=1.0)
+
+    def _ensure_auto_thread(self) -> None:
+        with self._lock:
+            if self._stop_event.is_set():
+                return
+            if self._auto_thread is None or not self._auto_thread.is_alive():
+                self._auto_thread = threading.Thread(
+                    target=self._auto_loop, name="mediaking-auto-index", daemon=True,
+                )
+                self._auto_thread.start()
+
+    def auto_index_status(self) -> dict:
+        with self._lock:
+            return {
+                "minutes": self._auto_index_minutes,
+                "last_check_at": self._last_auto_check,
+            }
+
+    def set_auto_index(self, minutes) -> dict:
+        value = self._validate_auto_minutes(minutes)
+        db = DB(self.engine.db_path)
+        try:
+            db.set_kv("auto_index_minutes", str(value))
+        finally:
+            db.conn.close()
+        with self._lock:
+            self._auto_index_minutes = value
+        if value > 0:
+            self._ensure_auto_thread()
+        self._auto_wake.set()
+        return self.auto_index_status()
+
+    def configured_folders(self) -> list[str]:
+        if not self.engine.db_path.exists():
+            return []
+        db = DB(self.engine.db_path)
+        try:
+            raw = db.get_kv("indexed_folders") or "[]"
+        finally:
+            db.conn.close()
+        try:
+            folders = json.loads(raw)
+        except (TypeError, ValueError):
+            return []
+        if not isinstance(folders, list):
+            return []
+        out: list[str] = []
+        for f in folders:
+            if isinstance(f, str):
+                p = Path(f)
+                if p.is_dir():
+                    resolved = str(p.resolve())
+                    if resolved not in out:
+                        out.append(resolved)
+        return out
+
+    def run_auto_index_once(self, *, min_file_age: float | None = None) -> dict | None:
+        with self._lock:
+            self._last_auto_check = _now_iso()
+            if self._active_job_id is not None or self.outstanding_jobs():
+                return None
+            folders = self.configured_folders()
+            if not folders:
+                return None
+            age = config.AUTO_INDEX_MIN_FILE_AGE if min_file_age is None else float(min_file_age)
+            return self._enqueue("index", folders, auto=True, min_file_age=age)
+
+    def _auto_loop(self) -> None:
+        while not self._stop_event.is_set():
+            with self._lock:
+                mins = self._auto_index_minutes
+            if mins <= 0:
+                self._auto_wake.wait(timeout=60)
+                self._auto_wake.clear()
+                continue
+            woken = self._auto_wake.wait(timeout=mins * 60)
+            if self._stop_event.is_set():
+                break
+            if woken:
+                self._auto_wake.clear()
+                continue
+            try:
+                self.run_auto_index_once()
+            except Exception:  # noqa: BLE001
+                traceback.print_exc()
 
     # ------------------------------------------------------------------ read API
     def stats(self) -> dict:
-        return self.engine.stats()
+        data = self.engine.stats()
+        data["auto_index"] = self.auto_index_status()
+        return data
 
     @staticmethod
     def _validate_offset(offset) -> int:
@@ -273,14 +433,108 @@ class MediaService:
         with self._lock:
             return self._enqueue("ocr", [])
 
-    def _enqueue(self, kind, folders):
+    def upload_media(self, filename: str, stream, content_length: int,
+                     *, mtime: float | None = None, trigger_index: bool = True,
+                     subfolder: str = "手机上传") -> dict:
+        if isinstance(content_length, bool):
+            raise ServiceError("invalid_length", "无效的文件大小", 400)
+        try:
+            total_bytes = int(content_length)
+        except (TypeError, ValueError):
+            raise ServiceError("invalid_length", "无效的文件大小", 400) from None
+        if total_bytes <= 0:
+            raise ServiceError("empty_upload", "上传文件为空", 400)
+        if total_bytes > config.MAX_UPLOAD_BYTES:
+            raise ServiceError("payload_too_large", "上传文件超过大小限制", 413)
+
+        raw_name = Path(str(filename or "").replace("\\", "/")).name.strip().lstrip(".")
+        clean_name = _BAD_FILENAME_CHARS.sub("_", raw_name).strip()
+        if not clean_name:
+            raise ServiceError("invalid_filename", "无效的文件名", 400)
+        ext = os.path.splitext(clean_name)[1].lower()
+        if ext not in _MEDIA_EXT:
+            raise ServiceError(
+                "unsupported_media",
+                f"不支持的文件格式：{ext or '无扩展名'}（仅支持照片、视频、音频）",
+                400,
+            )
+
+        folders = self.configured_folders()
+        if not folders:
+            raise ServiceError(
+                "no_folders",
+                "请先在「相册与索引」中添加至少一个相册文件夹，上传的文件会保存在该目录下。",
+                400,
+            )
+        root_dir = Path(folders[0]).resolve()
+        raw_sub = Path(str(subfolder or "手机上传").replace("\\", "/")).name.strip().lstrip(".")
+        sub = _BAD_FILENAME_CHARS.sub("_", raw_sub).strip() or "手机上传"
+        target_dir = (root_dir / sub).resolve()
+        if target_dir.parent != root_dir:
+            raise ServiceError("invalid_subfolder", "无效的保存目录", 400)
+        target_dir.mkdir(parents=True, exist_ok=True)
+
+        tmp_path = target_dir / f".uploading_{uuid.uuid4().hex}.tmp"
+        digest = hashlib.sha256()
+        remaining = total_bytes
+        try:
+            with tmp_path.open("wb") as out:
+                while remaining > 0:
+                    chunk = stream.read(min(256 * 1024, remaining))
+                    if not chunk:
+                        raise ServiceError("incomplete_upload", "文件上传中断，未保存不完整文件", 400)
+                    out.write(chunk)
+                    digest.update(chunk)
+                    remaining -= len(chunk)
+                out.flush()
+                os.fsync(out.fileno())
+            if mtime is not None:
+                try:
+                    mt = float(mtime)
+                    if 0 < mt <= time.time() + 86400:
+                        os.utime(tmp_path, (mt, mt))
+                except (TypeError, ValueError, OSError):
+                    pass
+
+            file_hash = digest.hexdigest()
+            stem, suffix = os.path.splitext(clean_name)
+            with self._lock:
+                n = 0
+                while True:
+                    cand_name = clean_name if n == 0 else f"{stem}_{n}{suffix}"
+                    candidate = target_dir / cand_name
+                    if not candidate.exists():
+                        os.replace(tmp_path, candidate)
+                        duplicate = False
+                        break
+                    try:
+                        if candidate.stat().st_size == total_bytes and _sha256_file(candidate) == file_hash:
+                            tmp_path.unlink(missing_ok=True)
+                            duplicate = True
+                            break
+                    except OSError:
+                        pass
+                    n += 1
+                job = self._enqueue("index", folders) if trigger_index else None
+            return {
+                "ok": True,
+                "name": candidate.name,
+                "path": str(candidate),
+                "bytes": total_bytes,
+                "duplicate": duplicate,
+                "job": job,
+            }
+        finally:
+            tmp_path.unlink(missing_ok=True)
+
+    def _enqueue(self, kind, folders, *, auto: bool = False, min_file_age: float = 0.0):
         for old in self._jobs.values():
             if (old.kind == kind and old.folders == folders and old.state not in _TERMINAL
                     and old.state != "cancelling"):
                 return old.to_dict()
         now = _now_iso()
         job = Job(uuid.uuid4().hex[:12], "queued", folders, now, now,
-                  kind=kind, model=self.model_name)
+                  kind=kind, model=self.model_name, auto=auto, min_file_age=min_file_age)
         self._jobs[job.id] = job
         try:
             self._save()
@@ -374,7 +628,8 @@ class MediaService:
             checkpoint()
             if job.kind == "index":
                 result = self.engine.index(job.folders, model_name=job.model, progress=on_progress,
-                                           checkpoint=checkpoint, defer_ocr=True)
+                                           checkpoint=checkpoint, defer_ocr=True,
+                                           min_file_age=job.min_file_age)
             db = DB(self.engine.db_path)
             try:
                 if job.kind == "ocr":
@@ -429,7 +684,11 @@ class MediaService:
     def queue_status(self):
         """Take one consistent snapshot for the UI, without persisting live metrics."""
         with self._lock:
-            result = {"job": self.current_job(), "jobs": self.outstanding_jobs()}
+            result = {
+                "job": self.current_job(),
+                "jobs": self.outstanding_jobs(),
+                "auto_index": self.auto_index_status(),
+            }
             try:
                 mem = self._process.memory_info()
             except psutil.Error:

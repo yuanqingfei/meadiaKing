@@ -55,3 +55,18 @@ BURST_WINDOW_SECONDS = 1800.0
 BURST_WINDOW_SIM = 0.90
 BURST_NODATE_SIM = 0.96
 
+# Optional LAN / Tailscale access & password protection (default: loopback only).
+BIND_HOST = os.environ.get("MEDIAKING_HOST", "127.0.0.1").strip() or "127.0.0.1"
+ACCESS_PASSWORD = os.environ.get("MEDIAKING_PASSWORD", "")
+ALLOW_NO_AUTH = os.environ.get("MEDIAKING_ALLOW_NO_AUTH", "0").strip().lower() in (
+    "1", "true", "yes", "on")
+ALLOWED_HOSTS = tuple(
+    h.strip().lower() for h in os.environ.get("MEDIAKING_ALLOWED_HOSTS", "").split(",") if h.strip()
+)
+
+# Background periodic auto-incremental indexing (0 = disabled).
+AUTO_INDEX_MINUTES = int(os.environ.get("MEDIAKING_AUTO_INDEX_MINUTES", "0") or "0")
+AUTO_INDEX_MIN_FILE_AGE = float(os.environ.get("MEDIAKING_AUTO_INDEX_MIN_FILE_AGE", "5.0"))
+MAX_UPLOAD_BYTES = int(os.environ.get("MEDIAKING_MAX_UPLOAD_MB", "4096")) * 1024 * 1024
+
+

@@ -153,7 +153,13 @@ def cmd_stats(args):
 def cmd_serve(args):
     from .server import serve_app
     try:
-        serve_app(db_path=args.db, port=args.port, open_browser=args.open)
+        serve_app(
+            db_path=args.db, port=args.port, open_browser=args.open,
+            host=args.host, password=args.password, allow_no_auth=args.allow_no_auth,
+            auto_index_minutes=args.auto_index_minutes,
+        )
+    except ValueError as exc:
+        sys.exit(str(exc))
     except OSError as exc:
         sys.exit(f"无法启动本地应用（端口 {args.port} 可能已被占用）: {exc}")
 
@@ -213,8 +219,16 @@ def main(argv=None):
     s = sub.add_parser("stats", help="index statistics")
     s.set_defaults(func=cmd_stats)
 
-    s = sub.add_parser("serve", help="start the local Web App (loopback only)")
+    s = sub.add_parser("serve", help="start the Web App (loopback only by default)")
+    s.add_argument("--host", default=config.BIND_HOST,
+                   help="bind address (default: %(default)s; use 0.0.0.0 or a Tailscale IP for phone access)")
     s.add_argument("--port", type=int, default=8765)
+    s.add_argument("--password", default=config.ACCESS_PASSWORD or None,
+                   help="access password (required for non-loopback bind unless --allow-no-auth)")
+    s.add_argument("--allow-no-auth", action="store_true", default=config.ALLOW_NO_AUTH,
+                   help="allow binding a non-loopback address without a password")
+    s.add_argument("--auto-index-minutes", type=int, default=None,
+                   help="periodically scan indexed folders every N minutes (0 disables)")
     s.add_argument("--open", action="store_true", help="open the local URL in the default browser")
     s.set_defaults(func=cmd_serve)
 

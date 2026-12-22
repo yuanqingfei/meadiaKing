@@ -19,7 +19,7 @@ from .metadata import video_capabilities
 from .search import Hit, Library, SearchPage
 
 _STAT_KEYS = ("scanned", "new_or_changed", "photos", "videos", "audios", "skipped", "removed", "scan_errors", "protected", "moved",
-              "excluded_screen", "reclassified", "ocr_processed", "ocr_with_text")
+              "excluded_screen", "reclassified", "ocr_processed", "ocr_with_text", "deferred")
 
 
 class MediaEngine:
@@ -211,7 +211,8 @@ class MediaEngine:
     # ------------------------------------------------------------------ write API
     def index(self, folders: Iterable[str | Path], *, model_name: str | None = None,
               batch_size: int = 32, progress: Callable[[dict], None] | None = None,
-              checkpoint: Callable[[], None] = lambda: None, defer_ocr: bool = False) -> dict:
+              checkpoint: Callable[[], None] = lambda: None, defer_ocr: bool = False,
+              min_file_age: float = 0.0) -> dict:
         """Run a full/incremental index over one or more folders.
 
         Returns ``{"folders": {resolved_path: stats}, "totals": {...}}``.
@@ -236,6 +237,7 @@ class MediaEngine:
                     pass
 
         per_folder: dict[str, dict] = {}
+        mutated = True
         with self._index_lock:
             try:
                 for root in roots:
@@ -253,15 +255,22 @@ class MediaEngine:
 
                         emit({"stage": "folder", "folder": str(root)})
                         stats = index_folder(root, db, model_name=model, batch_size=batch_size,
-                                             progress=on_event, checkpoint=checkpoint, defer_ocr=defer_ocr)
+                                             progress=on_event, checkpoint=checkpoint,
+                                             defer_ocr=defer_ocr, min_file_age=min_file_age)
                         stats = dict(stats)
                     finally:
                         db.conn.close()
                     per_folder[str(root)] = stats
                     emit({"stage": "folder_done", "folder": str(root), "stats": stats})
+                mutated = any(
+                    s.get(k, 0)
+                    for s in per_folder.values()
+                    for k in ("photos", "videos", "audios", "removed", "moved", "reclassified")
+                )
             finally:
-                # Even a failed/partial run may have changed the DB; drop the cached vectors.
-                self.invalidate()
+                # Even a failed/partial run may have changed the DB; keep warm cache on no-op scans.
+                if mutated:
+                    self.invalidate()
         totals = {k: sum(s.get(k, 0) for s in per_folder.values()) for k in _STAT_KEYS}
         # Remember successful folders so the UI can offer a one-click incremental update later.
         if per_folder:
