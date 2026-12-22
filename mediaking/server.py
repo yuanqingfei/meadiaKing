@@ -167,12 +167,15 @@ class MediaKingRequestHandler(BaseHTTPRequestHandler):
                     top_k=body.get("top_k", body.get("top", 20)),
                     min_score=body.get("min_score"),
                     now=body.get("now"),
+                    offset=body.get("offset", 0),
+                    collapse_bursts=bool(body.get("collapse_bursts", False)),
                 )
                 self._send_json(200, result)
             elif path == "/api/search-text":
                 result = service.search_text(
                     query=body.get("query", body.get("q", "")),
                     top_k=body.get("top_k", body.get("top", 20)),
+                    offset=body.get("offset", 0),
                 )
                 self._send_json(200, result)
             elif path == "/api/ocr":

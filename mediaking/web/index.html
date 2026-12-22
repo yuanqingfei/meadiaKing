@@ -62,10 +62,10 @@
             <input id="query" name="query" type="search" maxlength="200"
                    placeholder="用一句话描述想找的照片、视频或音频，例如：三年前在杭州吃火锅"
                    enterkeyhint="search">
-            <select id="topK" aria-label="最多返回条数">
-              <option value="20" selected>20 条</option>
-              <option value="50">50 条</option>
-              <option value="100">100 条</option>
+            <select id="topK" aria-label="每页加载条数">
+              <option value="60" selected>每页 60 条</option>
+              <option value="100">每页 100 条</option>
+              <option value="200">每页 200 条</option>
             </select>
             <button class="btn btn-primary" id="searchBtn" type="submit">搜索</button>
           </div>
@@ -76,9 +76,14 @@
           <button type="button" class="chip example" data-query="红色的花">红色的花</button>
           <button type="button" class="chip example" data-query="聚餐">聚餐</button>
           <button type="button" class="chip example" data-query="坐船的照片">坐船的照片</button>
-          <label class="ocr-toggle" title="只在屏幕/文档照片的识别文字里搜索">
-            <input type="checkbox" id="includeText"> 也搜图片文字
-          </label>
+          <div class="search-toggles">
+            <label class="search-toggle" title="把同一时段画面高度相似的连拍合并为一组，点击卡片可在灯箱内查看整组照片">
+              <input type="checkbox" id="collapseBursts"> 折叠连拍
+            </label>
+            <label class="search-toggle ocr-toggle" title="只在屏幕/文档照片的识别文字里搜索">
+              <input type="checkbox" id="includeText"> 也搜图片文字
+            </label>
+          </div>
         </div>
       </section>
 
@@ -128,6 +133,10 @@
           <span class="muted">试试更短的内容词，或者去掉时间、地点限制。</span>
         </div>
         <div id="results" class="grid"></div>
+        <div id="loadMoreWrap" class="load-more-wrap" hidden>
+          <button class="btn btn-ghost" id="loadMoreBtn" type="button">加载更多</button>
+          <span id="loadMoreHint" class="muted"></span>
+        </div>
       </section>
 
       <section id="ocrSection" class="results-section" hidden aria-live="polite">
@@ -208,6 +217,10 @@
         <button id="galleryPrev" class="gallery-nav gallery-prev" type="button" aria-label="上一张">‹</button>
         <div id="galleryMedia" class="gallery-media"></div>
         <button id="galleryNext" class="gallery-nav gallery-next" type="button" aria-label="下一张">›</button>
+      </div>
+      <div id="galleryBurstBar" class="gallery-burst-bar" hidden>
+        <span id="galleryBurstLabel" class="gallery-burst-label"></span>
+        <div id="galleryBurstStrip" class="gallery-burst-strip" aria-label="同组连拍照片"></div>
       </div>
       <footer class="gallery-foot">
         <span>← → 键或两侧按钮切换 · Esc 关闭</span>
