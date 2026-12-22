@@ -41,3 +41,17 @@ OCR_MIN_SCORE = float(os.environ.get("MEDIAKING_OCR_MIN_SCORE", "0.5"))
 # the default (on) fills the pending screen/document OCR text without re-embedding media.
 AUTO_OCR = os.environ.get("MEDIAKING_AUTO_OCR", "1").strip().lower() not in (
     "0", "false", "off", "no", "")
+
+# Search pagination & non-destructive low-relevance divider.
+# Filter-only queries (time/place/kind without semantic text) have no hard cap.
+SEMANTIC_MAX_RESULTS = int(os.environ.get("MEDIAKING_SEMANTIC_MAX", "1000"))
+SEMANTIC_COLLAPSE_POOL = int(os.environ.get("MEDIAKING_COLLAPSE_POOL", "2000"))
+LOW_RELEVANCE_DROP = float(os.environ.get("MEDIAKING_LOW_RELEVANCE_DROP", "0.07"))
+
+# Burst / near-duplicate collapsing thresholds (Chinese-CLIP ViT-B/16 image-image cosine).
+BURST_FAST_SECONDS = 180.0
+BURST_FAST_SIM = 0.86
+BURST_WINDOW_SECONDS = 1800.0
+BURST_WINDOW_SIM = 0.90
+BURST_NODATE_SIM = 0.96
+

@@ -9,6 +9,19 @@
     stats: null,
     searched: false,
     busy: false,
+    loadingMore: false,
+    searchSeq: 0,
+    currentQuery: "",
+    hasMore: false,
+    nextOffset: null,
+    totalMatched: null,
+    totalGroups: null,
+    candidateCount: 0,
+    coveredItems: 0,
+    relevanceFloor: null,
+    lowDividerShown: false,
+    isSemantic: false,
+    collapseBursts: false,
     job: null,
     jobTimer: null,
     toastTimer: null,
@@ -224,6 +237,14 @@
       score.title = "CLIP 图文相似度，仅在同一次查询的候选之间相对比较";
       link.appendChild(score);
     }
+    if (hit.burst_count && hit.burst_count > 1) {
+      card.classList.add("is-burst");
+      const burst = document.createElement("span");
+      burst.className = "burst-badge";
+      burst.textContent = `连拍 ×${hit.burst_count}`;
+      burst.title = `已折叠 ${hit.burst_count} 张相近连拍，点开可在灯箱内查看全部`;
+      link.appendChild(burst);
+    }
     card.appendChild(link);
 
     const body = document.createElement("div");
@@ -251,14 +272,97 @@
     return card;
   }
 
+  function updateResultMeta() {
+    const shown = state.searchHits.length;
+    const el = $id("resultMeta");
+    if (shown === 0) {
+      el.textContent = "0 条结果";
+      return;
+    }
+    if (!state.isSemantic) {
+      if (state.collapseBursts) {
+        el.textContent = state.hasMore
+          ? `共 ${state.totalMatched} 条匹配（折叠后 ${state.totalGroups} 组）· 已显示 ${shown} 组（涵盖 ${state.coveredItems} 条）· 按拍摄时间排序`
+          : `共 ${state.totalMatched} 条匹配 · 已折叠为 ${shown} 组 · 按拍摄时间排序`;
+      } else {
+        el.textContent = state.hasMore
+          ? `共 ${state.totalMatched} 条匹配 · 已显示 ${shown} 条 · 按拍摄时间排序`
+          : `共 ${state.totalMatched} 条匹配 · 按拍摄时间排序`;
+      }
+      return;
+    }
+    if (state.collapseBursts) {
+      const cover = state.coveredItems > shown ? `（合并连拍后涵盖 ${state.coveredItems} 条）` : "";
+      el.textContent = state.hasMore
+        ? `已显示 ${shown} 组结果${cover} · 按图文相似度从高到低排序`
+        : `共 ${shown} 组结果${cover} · 按图文相似度从高到低排序`;
+    } else {
+      el.textContent = state.hasMore
+        ? `已显示 ${shown} 条结果（候选 ${state.candidateCount} 条）· 按图文相似度从高到低排序`
+        : `共 ${shown} 条结果 · 按图文相似度从高到低排序`;
+    }
+  }
+
+  function updateLoadMore() {
+    const wrap = $id("loadMoreWrap");
+    if (!state.hasMore) {
+      wrap.hidden = true;
+      return;
+    }
+    wrap.hidden = false;
+    const btn = $id("loadMoreBtn");
+    btn.disabled = state.loadingMore;
+    btn.textContent = state.loadingMore ? "加载中…" : "加载更多";
+    const hint = $id("loadMoreHint");
+    if (state.collapseBursts && state.totalGroups !== null && state.totalGroups !== undefined) {
+      hint.textContent = `还可加载 ${Math.max(0, state.totalGroups - state.searchHits.length)} 组`;
+    } else if (!state.isSemantic && state.totalMatched !== null && state.totalMatched !== undefined) {
+      hint.textContent = `还可加载 ${Math.max(0, state.totalMatched - state.searchHits.length)} 条`;
+    } else {
+      hint.textContent = "按相关度继续向后加载";
+    }
+  }
+
+  function appendResultBatch(hits, startIndex) {
+    const grid = $id("results");
+    const frag = document.createDocumentFragment();
+    hits.forEach((hit, i) => {
+      const overall = startIndex + i;
+      if (!state.lowDividerShown && hit.low_relevance && overall > 0) {
+        state.lowDividerShown = true;
+        const divider = document.createElement("div");
+        divider.className = "relevance-divider";
+        divider.setAttribute("role", "separator");
+        const span = document.createElement("span");
+        if (state.relevanceFloor !== null && state.relevanceFloor !== undefined) {
+          span.textContent = `以下结果相关度较低（相似度 < ${Number(state.relevanceFloor).toFixed(3)}），仅供参考`;
+        } else {
+          span.textContent = "以下结果相关度较低，仅供参考";
+        }
+        divider.appendChild(span);
+        frag.appendChild(divider);
+      }
+      frag.appendChild(buildCard(hit, overall));
+    });
+    grid.appendChild(frag);
+  }
+
   function renderResults(data) {
     state.searched = true;
+    state.currentQuery = data.query || "";
+    state.hasMore = Boolean(data.has_more);
+    state.nextOffset = data.next_offset !== undefined ? data.next_offset : null;
+    state.totalMatched = data.total_matched !== undefined ? data.total_matched : null;
+    state.totalGroups = data.total_groups !== undefined ? data.total_groups : null;
+    state.candidateCount = Number(data.candidate_count || 0);
+    state.coveredItems = Number(data.collapsed_items || 0);
+    state.relevanceFloor = data.relevance_floor !== undefined ? data.relevance_floor : null;
+    state.lowDividerShown = false;
+    state.isSemantic = Boolean(data.semantic);
+    state.collapseBursts = Boolean(data.collapse_bursts);
+
     $id("welcome").hidden = true;
     $id("resultSection").hidden = false;
-
-    $id("resultMeta").textContent = data.count === 0
-      ? "0 条结果"
-      : `${data.count} 条结果 · 按图文相似度从高到低排序`;
 
     const chips = $id("parseChips");
     chips.replaceChildren();
@@ -280,13 +384,12 @@
       warning.hidden = true;
     }
 
-    $id("noResults").hidden = data.count !== 0;
-    const grid = $id("results");
-    grid.replaceChildren();
-    const frag = document.createDocumentFragment();
     state.searchHits = data.hits || [];
-    data.hits.forEach((hit, index) => frag.appendChild(buildCard(hit, index)));
-    grid.appendChild(frag);
+    $id("noResults").hidden = state.searchHits.length !== 0;
+    $id("results").replaceChildren();
+    appendResultBatch(state.searchHits, 0);
+    updateResultMeta();
+    updateLoadMore();
   }
 
   function buildOcrCard(hit, index) {
@@ -363,6 +466,7 @@
     state.gallery = {
       source,
       index: Math.max(0, Math.min(Number(index) || 0, items.length - 1)),
+      burstIndex: 0,
     };
     const dialog = $id("galleryDialog");
     if (!dialog.open) dialog.showModal();
@@ -379,6 +483,7 @@
     const items = galleryItems(state.gallery.source);
     if (items.length < 2) return;
     state.gallery.index = (state.gallery.index + delta + items.length) % items.length;
+    state.gallery.burstIndex = 0;
     renderGallery();
   }
 
@@ -391,7 +496,15 @@
     }
     state.gallery.index = Math.min(state.gallery.index, items.length - 1);
     const index = state.gallery.index;
-    const hit = items[index];
+    const groupHit = items[index];
+    const burstItems = (state.gallery.source === "results" && Array.isArray(groupHit.burst_items) && groupHit.burst_items.length > 1)
+      ? groupHit.burst_items
+      : null;
+    const burstIdx = burstItems
+      ? Math.max(0, Math.min(state.gallery.burstIndex || 0, burstItems.length - 1))
+      : 0;
+    if (burstItems) state.gallery.burstIndex = burstIdx;
+    const hit = burstItems ? burstItems[burstIdx] : groupHit;
     const isVideo = hit.kind === "video";
     const isAudio = hit.kind === "audio";
     const typeLabel = isVideo ? "视频" : (isAudio ? "音频" : "照片");
@@ -448,6 +561,39 @@
       });
       media.appendChild(img);
     }
+
+    const burstBar = $id("galleryBurstBar");
+    const burstStrip = $id("galleryBurstStrip");
+    burstStrip.replaceChildren();
+    if (burstItems) {
+      burstBar.hidden = false;
+      $id("galleryBurstLabel").textContent = `同组连拍 ${burstIdx + 1} / ${burstItems.length}`;
+      burstItems.forEach((member, i) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = `burst-thumb${i === burstIdx ? " active" : ""}`;
+        btn.title = `${member.name || ""} · ${fmtDateTime(member.taken_at)}`;
+        btn.setAttribute("aria-label", `查看同组第 ${i + 1} 张`);
+        btn.setAttribute("aria-pressed", i === burstIdx ? "true" : "false");
+        const thumbImg = document.createElement("img");
+        thumbImg.loading = "lazy";
+        thumbImg.alt = "";
+        let src = `/api/thumb/${member.id}?size=160`;
+        if (member.kind === "video" && member.best_t !== null && member.best_t !== undefined) {
+          src += `&t=${encodeURIComponent(member.best_t)}`;
+        }
+        thumbImg.src = src;
+        btn.appendChild(thumbImg);
+        btn.addEventListener("click", () => {
+          if (!state.gallery) return;
+          state.gallery.burstIndex = i;
+          renderGallery();
+        });
+        burstStrip.appendChild(btn);
+      });
+    } else {
+      burstBar.hidden = true;
+    }
   }
 
   async function runSearch(rawQuery) {
@@ -463,15 +609,24 @@
     }
     if (state.busy) return;
 
+    const seq = ++state.searchSeq;
     state.busy = true;
+    state.loadingMore = false;
     if (state.stats.total > 0) $id("welcome").hidden = true;
     const button = $id("searchBtn");
     const oldLabel = button.textContent;
     button.disabled = true;
     button.textContent = "搜索中…";
     try {
-      const topK = Number($id("topK").value) || 20;
-      const data = await postJson("/api/search", { query, top_k: topK });
+      const topK = Number($id("topK").value) || 60;
+      const collapseBursts = Boolean($id("collapseBursts").checked);
+      const data = await postJson("/api/search", {
+        query,
+        top_k: topK,
+        offset: 0,
+        collapse_bursts: collapseBursts,
+      });
+      if (seq !== state.searchSeq) return;
       renderResults(data);
       if ($id("includeText").checked) {
         await runTextSearch(query, topK);
@@ -482,12 +637,66 @@
       url.searchParams.set("q", query);
       history.replaceState(null, "", url);
     } catch (err) {
+      if (seq !== state.searchSeq) return;
       showToast(err.message || String(err), true);
       if (!state.searched) applyLibraryState();
     } finally {
-      state.busy = false;
-      button.disabled = false;
-      button.textContent = oldLabel;
+      if (seq === state.searchSeq) {
+        state.busy = false;
+        button.disabled = false;
+        button.textContent = oldLabel;
+      }
+    }
+  }
+
+  async function loadMoreResults() {
+    if (state.busy || state.loadingMore || !state.hasMore || state.nextOffset === null || !state.currentQuery) {
+      return;
+    }
+    const seq = state.searchSeq;
+    const reqQuery = state.currentQuery;
+    const reqOffset = state.nextOffset;
+    const reqCollapse = state.collapseBursts;
+    state.loadingMore = true;
+    updateLoadMore();
+    try {
+      const topK = Number($id("topK").value) || 60;
+      const data = await postJson("/api/search", {
+        query: reqQuery,
+        top_k: topK,
+        offset: reqOffset,
+        collapse_bursts: reqCollapse,
+      });
+      if (seq !== state.searchSeq || state.currentQuery !== reqQuery || state.collapseBursts !== reqCollapse) {
+        return;
+      }
+      const nextHits = data.hits || [];
+      const startIndex = state.searchHits.length;
+      state.searchHits = state.searchHits.concat(nextHits);
+      state.hasMore = Boolean(data.has_more);
+      state.nextOffset = data.next_offset !== undefined ? data.next_offset : null;
+      state.coveredItems += Number(data.collapsed_items || 0);
+      if (data.total_matched !== null && data.total_matched !== undefined) {
+        state.totalMatched = data.total_matched;
+      }
+      if (data.total_groups !== null && data.total_groups !== undefined) {
+        state.totalGroups = data.total_groups;
+      }
+      appendResultBatch(nextHits, startIndex);
+      updateResultMeta();
+      if (state.gallery && state.gallery.source === "results") {
+        $id("galleryCounter").textContent = `${state.gallery.index + 1} / ${state.searchHits.length}`;
+        $id("galleryPrev").disabled = state.searchHits.length < 2;
+        $id("galleryNext").disabled = state.searchHits.length < 2;
+      }
+    } catch (err) {
+      if (seq !== state.searchSeq) return;
+      showToast(err.message || String(err), true);
+    } finally {
+      if (seq === state.searchSeq) {
+        state.loadingMore = false;
+        updateLoadMore();
+      }
     }
   }
 
@@ -777,11 +986,22 @@
       }
     });
 
+    $id("collapseBursts").addEventListener("change", () => {
+      const checked = Boolean($id("collapseBursts").checked);
+      state.collapseBursts = checked;
+      try { localStorage.setItem("mediaking.collapseBursts", checked ? "1" : "0"); } catch (_err) { /* ignore */ }
+      if (state.searched && $id("query").value.trim() && !state.busy) {
+        runSearch($id("query").value);
+      }
+    });
+
     $id("includeText").addEventListener("change", () => {
       if (state.searched && $id("query").value.trim() && !state.busy) {
         runSearch($id("query").value);
       }
     });
+
+    $id("loadMoreBtn").addEventListener("click", loadMoreResults);
 
     $id("openIndexBtn").addEventListener("click", openIndexDialog);
     $id("emptyIndexBtn").addEventListener("click", openIndexDialog);
@@ -810,6 +1030,8 @@
     gallery.addEventListener("close", () => {
       state.gallery = null;
       $id("galleryMedia").replaceChildren();
+      $id("galleryBurstBar").hidden = true;
+      $id("galleryBurstStrip").replaceChildren();
     });
     document.addEventListener("keydown", (ev) => {
       if (!gallery.open || !state.gallery) return;
@@ -827,6 +1049,11 @@
   }
 
   async function init() {
+    try {
+      const savedCollapse = localStorage.getItem("mediaking.collapseBursts") === "1";
+      state.collapseBursts = savedCollapse;
+      $id("collapseBursts").checked = savedCollapse;
+    } catch (_err) { /* ignore */ }
     bindEvents();
     requestJson("/api/health").then((health) => {
       if (health && health.version) $id("versionInfo").textContent = `MediaKing v${health.version}`;

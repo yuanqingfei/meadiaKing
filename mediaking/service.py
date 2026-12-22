@@ -21,7 +21,7 @@ import psutil
 from . import config, ocr
 from .db import DB
 from .engine import MediaEngine
-from .search import search_confidence
+from .search import search_confidence, search_confidence_for_page
 
 
 class ServiceError(Exception):
@@ -104,8 +104,21 @@ class MediaService:
     def stats(self) -> dict:
         return self.engine.stats()
 
+    @staticmethod
+    def _validate_offset(offset) -> int:
+        if isinstance(offset, bool):
+            raise ServiceError("invalid_offset", "offset 必须是非负整数")
+        try:
+            value = int(offset)
+        except (TypeError, ValueError):
+            raise ServiceError("invalid_offset", "offset 必须是非负整数") from None
+        if value < 0:
+            raise ServiceError("invalid_offset", "offset 必须是非负整数")
+        return value
+
     def search(self, query: str, top_k: int = 20, min_score: float | None = None,
-               now: str | datetime | None = None) -> dict:
+               now: str | datetime | None = None, *, offset: int = 0,
+               collapse_bursts: bool = False) -> dict:
         if not isinstance(query, str) or not query.strip():
             raise ServiceError("invalid_query", "请输入要搜索的内容")
         try:
@@ -113,6 +126,8 @@ class MediaService:
         except (TypeError, ValueError):
             raise ServiceError("invalid_top_k", "top_k 必须是整数") from None
         top_k = max(1, min(top_k, 200))
+        offset = self._validate_offset(offset)
+        collapse_bursts = bool(collapse_bursts)
 
         now_dt: datetime | None = None
         if isinstance(now, datetime):
@@ -132,12 +147,17 @@ class MediaService:
             except (TypeError, ValueError):
                 raise ServiceError("invalid_min_score", "min_score 必须是数字") from None
 
-        q, hits = self.engine.search(query.strip(), top_k=top_k, min_score=min_score, now=now_dt)
-        confidence = search_confidence(q, hits)
+        page = self.engine.search_page(
+            query.strip(), offset=offset, limit=top_k, min_score=min_score,
+            now=now_dt, collapse_bursts=collapse_bursts,
+        )
+        q = page.query
+        confidence = search_confidence_for_page(page)
         out_hits = []
-        for rank, h in enumerate(hits, 1):
+        for rank, h in enumerate(page.hits, page.offset + 1):
             rec = h.rec
-            out_hits.append({
+            score_val = round(float(h.score), 4) if h.score is not None else None
+            item = {
                 "rank": rank,
                 "id": rec["id"],
                 "name": Path(rec["path"]).name,
@@ -151,20 +171,55 @@ class MediaService:
                 "title": rec.get("title"),
                 "artist": rec.get("artist"),
                 "album": rec.get("album"),
-                "score": round(float(h.score), 4) if h.score is not None else None,
+                "score": score_val,
                 "best_t": round(float(h.best_t), 2) if h.best_t is not None else None,
-            })
+                "low_relevance": bool(
+                    page.relevance_floor is not None
+                    and score_val is not None
+                    and score_val < page.relevance_floor
+                ),
+                "burst_count": h.burst_count,
+            }
+            if h.burst_count > 1 and h.burst:
+                item["burst_items"] = [
+                    {
+                        "id": m.rec["id"],
+                        "name": Path(m.rec["path"]).name,
+                        "kind": m.rec["kind"],
+                        "taken_at": m.rec["taken_at"].isoformat(timespec="seconds")
+                        if m.rec.get("taken_at") else None,
+                        "city": m.rec.get("city"),
+                        "country": m.rec.get("country"),
+                        "width": m.rec.get("width"),
+                        "height": m.rec.get("height"),
+                        "duration": m.rec.get("duration"),
+                        "score": round(float(m.score), 4) if m.score is not None else None,
+                        "best_t": round(float(m.best_t), 2) if m.best_t is not None else None,
+                    }
+                    for m in h.burst
+                ]
+            out_hits.append(item)
         return {
             "query": query.strip(),
             "explain": list(q.explain),
             "semantic": q.semantic,
             "kind": q.kind,
             "count": len(out_hits),
+            "offset": page.offset,
+            "limit": page.limit,
+            "has_more": page.has_more,
+            "next_offset": page.offset + len(out_hits) if page.has_more else None,
+            "total_matched": page.total_matched,
+            "total_groups": page.total_groups,
+            "candidate_count": page.candidate_count,
+            "collapsed_items": page.collapsed_items,
+            "collapse_bursts": collapse_bursts,
+            "relevance_floor": page.relevance_floor,
             "confidence": confidence,
             "hits": out_hits,
         }
 
-    def search_text(self, query: str, top_k: int = 20) -> dict:
+    def search_text(self, query: str, top_k: int = 20, *, offset: int = 0) -> dict:
         """Search text recognised in screen/document photos (separate from photo search)."""
         if not isinstance(query, str) or not query.strip():
             raise ServiceError("invalid_query", "请输入要搜索的图片文字")
@@ -172,9 +227,21 @@ class MediaService:
             top_k = int(top_k)
         except (TypeError, ValueError):
             raise ServiceError("invalid_top_k", "top_k 必须是整数") from None
-        top_k = max(1, min(top_k, 100))
-        hits = self.engine.search_text(query.strip(), top_k=top_k)
-        return {"query": query.strip(), "count": len(hits), "hits": hits}
+        top_k = max(1, min(top_k, 200))
+        offset = self._validate_offset(offset)
+        pool_k = min(5000, offset + top_k + 1)
+        all_hits = self.engine.search_text(query.strip(), top_k=pool_k)
+        hits = all_hits[offset:offset + top_k]
+        has_more = len(all_hits) > offset + len(hits)
+        return {
+            "query": query.strip(),
+            "count": len(hits),
+            "offset": offset,
+            "limit": top_k,
+            "has_more": has_more,
+            "next_offset": offset + len(hits) if has_more else None,
+            "hits": hits,
+        }
 
     # ------------------------------------------------------------------ index jobs
     def start_index(self, folders: str | list[str]) -> dict:

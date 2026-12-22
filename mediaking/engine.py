@@ -16,7 +16,7 @@ from . import config
 from .db import DB
 from .indexer import index_folder
 from .metadata import video_capabilities
-from .search import Hit, Library
+from .search import Hit, Library, SearchPage
 
 _STAT_KEYS = ("scanned", "new_or_changed", "photos", "videos", "audios", "skipped", "removed", "scan_errors", "protected", "moved",
               "excluded_screen", "reclassified", "ocr_processed", "ocr_with_text")
@@ -63,6 +63,17 @@ class MediaEngine:
         with self._lib_lock:
             lib = self._library_locked()
             return lib.search(text, top_k=top_k, min_score=min_score, now=now)
+
+    def search_page(self, text: str, *, offset: int = 0, limit: int = 60,
+                    min_score: float | None = None, now: datetime | None = None,
+                    collapse_bursts: bool = False) -> SearchPage:
+        """Paginated search with optional burst folding and match counts."""
+        with self._lib_lock:
+            lib = self._library_locked()
+            return lib.search_page(
+                text, offset=offset, limit=limit, min_score=min_score,
+                now=now, collapse_bursts=collapse_bursts,
+            )
 
     def stats(self) -> dict:
         """JSON-safe description of the local index (also works for an empty/missing DB)."""
