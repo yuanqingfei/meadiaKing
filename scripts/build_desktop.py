@@ -3,14 +3,17 @@
 
 Run on the target OS (PyInstaller does not cross-compile):
 
-    python scripts/build_desktop.py                 # bundle Chinese-CLIP + GeoNames by default
-    python scripts/build_desktop.py --no-model      # smaller zip; model downloads on first run
-    python scripts/build_desktop.py --no-zip        # leave only the unpacked directory
+    python scripts/build_desktop.py                                  # Windows defaults to slim ONNX fp16
+    python scripts/build_desktop.py --backend onnx --installer       # Windows setup.exe via Inno Setup 6
+    python scripts/build_desktop.py --backend torch                  # legacy PyTorch bundle
+    python scripts/build_desktop.py --no-model                       # smallest build; model downloads on first run
+    python scripts/build_desktop.py --no-zip                         # leave only the unpacked directory
 
 Output:
-    dist/MediaKing-win-x64.zip       Windows x64 (folder inside, MediaKing.exe at its root)
-    dist/MediaKing-mac-x86_64.zip    Intel macOS (.app + README inside)
-    dist/MediaKing-mac-arm64.zip     Apple Silicon macOS
+    dist/MediaKing-<ver>-win-x64-setup.exe   Windows x64 installer (with --installer)
+    dist/MediaKing-win-x64.zip               Windows x64 portable zip (without --no-zip)
+    dist/MediaKing-mac-x86_64.zip            Intel macOS (.app + README inside)
+    dist/MediaKing-mac-arm64.zip             Apple Silicon macOS
 """
 from __future__ import annotations
 
@@ -26,14 +29,37 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
 ENTRY = ROOT / "scripts" / "desktop_entry.py"
 ASSETS = ROOT / "build_assets"
 DIST = ROOT / "dist"
+ISS_SCRIPT = ROOT / "packaging" / "windows" / "mediaking.iss"
 APP_NAME = "MediaKing"
 MODEL_REPO = "OFA-Sys/chinese-clip-vit-base-patch16"
 MODEL_FILES = ("config.json", "preprocessor_config.json", "vocab.txt", "pytorch_model.bin")
 MODEL_SUBDIR = Path("models") / "chinese-clip-vit-base-patch16"
+ONNX_SUBDIR = Path("models") / "onnx"
+ONNX_COMMON_FILES = ("vocab.txt", "preprocessor_config.json", "config.json")
 GEONAMES_URL = "https://download.geonames.org/export/dump/cities15000.zip"
+
+ONNX_EXCLUDES = (
+    "torch",
+    "torchvision",
+    "torchaudio",
+    "transformers",
+    "tokenizers",
+    "huggingface_hub",
+    "safetensors",
+    "kernels",
+    "sympy",
+    "networkx",
+    "scipy",
+    "onnx",
+    "pytest",
+    "piexif",
+)
 
 
 def platform_tag() -> str:
@@ -65,6 +91,10 @@ def _copy_if_needed(src: Path, dst: Path) -> None:
     shutil.copy2(src, dst)
 
 
+def _onnx_files_for_variant(variant: str) -> tuple[str, ...]:
+    return (f"image_{variant}.onnx", f"text_{variant}.onnx", *ONNX_COMMON_FILES)
+
+
 def prepare_model() -> None:
     """Download (or reuse HF cache) the exact snapshot files and keep one copy in build_assets."""
     dest = ASSETS / MODEL_SUBDIR
@@ -81,6 +111,33 @@ def prepare_model() -> None:
         _copy_if_needed(source, dest / name)
     size = sum((dest / name).stat().st_size for name in MODEL_FILES)
     print(f"[assets] model -> {dest}  ({size / 1024**2:.0f} MB)")
+
+
+def prepare_onnx_model(variant: str) -> None:
+    """Ensure ONNX model + processor assets exist in build_assets/models/onnx."""
+    dest = ASSETS / ONNX_SUBDIR
+    required = _onnx_files_for_variant(variant)
+    if all((dest / name).is_file() and (dest / name).stat().st_size > 0 for name in required):
+        size = sum((dest / name).stat().st_size for name in required)
+        print(f"[assets] ONNX ({variant}) already prepared: {dest}  ({size / 1024**2:.0f} MB)")
+        return
+    dest.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        sys.executable,
+        str(ROOT / "scripts" / "export_onnx.py"),
+        "--outdir", str(dest),
+        "--no-quantize",
+    ]
+    if variant == "fp32":
+        cmd.append("--no-fp16")
+    else:
+        cmd.append("--drop-fp32")
+    run(cmd)
+    missing = [name for name in required if not (dest / name).is_file() or (dest / name).stat().st_size == 0]
+    if missing:
+        raise SystemExit(f"ONNX 资产缺失: {', '.join(missing)} (in {dest})")
+    size = sum((dest / name).stat().st_size for name in required)
+    print(f"[assets] ONNX ({variant}) -> {dest}  ({size / 1024**2:.0f} MB)")
 
 
 def prepare_geonames() -> None:
@@ -101,7 +158,7 @@ def prepare_geonames() -> None:
     except Exception:
         pass
     print("[assets] downloading GeoNames cities15000 ...", flush=True)
-    req = urllib.request.Request(GEONAMES_URL, headers={"User-Agent": "mediaking-build/0.1"})
+    req = urllib.request.Request(GEONAMES_URL, headers={"User-Agent": "mediaking-build/0.5"})
     with urllib.request.urlopen(req, timeout=120) as resp:
         payload = resp.read()
     with zipfile.ZipFile(io.BytesIO(payload)) as zf:
@@ -111,7 +168,7 @@ def prepare_geonames() -> None:
     print(f"[assets] GeoNames -> {dest}")
 
 
-def pyinstaller(no_model: bool) -> Path:
+def pyinstaller(no_model: bool, backend: str) -> Path:
     cmd = [
         sys.executable, "-m", "PyInstaller",
         "--noconfirm", "--clean", "--onedir", "--windowed",
@@ -121,10 +178,21 @@ def pyinstaller(no_model: bool) -> Path:
         "--add-data", f"{ROOT / 'mediaking' / 'web'}{os.pathsep}mediaking/web",
         "--collect-all", "imageio_ffmpeg",
         "--collect-all", "pillow_heif",
-        "--collect-all", "kernels",
-        "--collect-submodules", "transformers.models.chinese_clip",
-        str(ENTRY),
     ]
+    if backend == "onnx":
+        cmd.extend([
+            "--collect-all", "onnxruntime",
+            "--hidden-import", "mediaking.embed_onnx",
+            "--hidden-import", "mediaking.clip_processor",
+        ])
+        for mod in ONNX_EXCLUDES:
+            cmd.extend(["--exclude-module", mod])
+    else:
+        cmd.extend([
+            "--collect-all", "kernels",
+            "--collect-submodules", "transformers.models.chinese_clip",
+        ])
+    cmd.append(str(ENTRY))
     run(cmd)
     app_dir = DIST / f"{APP_NAME}.app"
     folder = DIST / APP_NAME
@@ -135,54 +203,107 @@ def pyinstaller(no_model: bool) -> Path:
     raise SystemExit(f"PyInstaller 输出未找到: {DIST / APP_NAME}")
 
 
-def write_readme(stage: Path) -> None:
+def write_readme(stage: Path, backend: str = "onnx", onnx_variant: str = "fp16") -> None:
     is_mac = sys.platform == "darwin"
+    if backend == "onnx":
+        if onnx_variant == "fp16":
+            model_note = "本包已内置无损 FP16 权重存储 / FP32 推理的 Chinese-CLIP ONNX 模型（约 370 MB，与原 PyTorch FP32 向量一致性 0.9999997）和离线地名库，可断网使用；内置 ffmpeg 用于视频。"
+        else:
+            model_note = "本包已内置 FP32 Chinese-CLIP ONNX 模型和离线地名库，可断网使用；内置 ffmpeg 用于视频。"
+    else:
+        model_note = "本包已内置 Chinese-CLIP 模型（约 0.75 GB）和离线地名库，可断网使用；内置 ffmpeg 用于视频。"
+
     if is_mac:
-        text = """MediaKing 试用版（Intel Mac / macOS x86_64）
+        text = f"""MediaKing v0.5（Intel Mac / macOS x86_64）
 
 启动
 1. 解压整个压缩包，得到 MediaKing.app 和这份说明。
 2. 第一次启动：右键点击 MediaKing.app → 「打开」→ 在弹窗里再点「打开」。
-   （未签名的试用版会被 Gatekeeper 拦截；也可以在 系统设置 → 隐私与安全性 里点「仍要打开」。）
-3. 浏览器会自动打开本机页面（地址是 127.0.0.1 的某个端口，不需要联网）。
+   （未签名的版本会被 Gatekeeper 拦截；也可以在 系统设置 → 隐私与安全性 里点「仍要打开」。）
+3. 浏览器会自动打开本机页面（默认 http://127.0.0.1:8765/，端口被占用时自动切换）。
 4. 在页面右上角「相册与索引」里填写本机照片文件夹，开始建立索引。
 5. 退出：点页面右上角的「退出」。
 
 数据位置
 ~/Library/Application Support/MediaKing/
-  index.db     索引数据库（可以删除后重建，不会动原照片）
+  index.db      索引数据库（可以删除后重建，不会动原照片）
   mediaking.log 启动日志（出问题先看这里）
 
 说明
 - 照片不会上传，也不会被复制；索引只读取原始文件夹。
-- 本包已内置 Chinese-CLIP 模型（约 0.75 GB）和离线地名库，可断网使用；内置 ffmpeg 用于视频。
-- 首次索引 500 张照片在本机 CPU 上大约需要几分钟（后台进度可见）。
-- 已知问题：年度回忆/人脸尚未接入界面；屏幕翻拍照片可能影响事件标签；
-  “低置信度”是提示而不是绝对可靠的无答案判断；Android 视频的时区换算仍可能偏差。
+- {model_note}
+- 支持自然语言搜索、分页加载更多、低相关度提示分隔线、折叠连拍与灯箱连拍胶片条。
 """
     else:
-        text = """MediaKing 试用版（Windows x64）
+        text = f"""MediaKing v0.5（Windows x64）
 
-启动
-1. 解压整个压缩包到任意文件夹（不要只拖出 MediaKing.exe，_internal 文件夹必须一起保留）。
-2. 双击 MediaKing.exe。几秒后会打开默认浏览器。
+一、启动与使用
+1. 安装包版：双击桌面或开始菜单中的「MediaKing」图标。
+   便携版：解压整个压缩包到任意文件夹（不要只拖出 MediaKing.exe，_internal 与 models 文件夹必须一起保留），然后双击 MediaKing.exe。
+2. 几秒后会自动打开默认浏览器，地址默认 http://127.0.0.1:8765/（若端口被占用则自动换用空闲端口）。
 3. 如果 Windows SmartScreen 弹出提示：点「更多信息」→「仍要运行」。
-4. 在页面右上角「相册与索引」里填写本机照片文件夹，开始建立索引。
+4. 在页面右上角「相册与索引」里填写本机照片文件夹（如 D:\\照片视频），点击开始建立索引。
 5. 退出：点页面右上角的「退出」。
 
-数据位置
-%LOCALAPPDATA%\\MediaKing\\
-  index.db      索引数据库（可以删除后重建，不会动原照片）
-  mediaking.log  启动日志（出问题先看这里）
+二、手机远程访问（局域网 / Tailscale）与自动增量索引
+如果希望在外面用手机浏览器看照片/视频（支持视频拖动播放、网页上传新拍照片）：
+1. 安装包命令行模式（在安装目录打开 PowerShell）：
+   .\\MediaKing.exe serve --host 0.0.0.0 --port 8765 --password "你的口令" --auto-index-minutes 15 --open
+2. 源码 / Python 虚拟环境模式（示例）：
+   .\\.venv\\Scripts\\mediaking.exe --db "$env:MEDIAKING_HOME\\index.db" serve --host 0.0.0.0 --port 8765 --password "你的口令" --auto-index-minutes 15 --open
+   说明：--db 是全局参数，必须写在 serve 前面；其余参数写在 serve 后面。
+   不写 --db 时默认使用 $env:MEDIAKING_HOME\\index.db（未设置环境变量时为 ~\\.mediaking\\index.db）。
+   --port 默认 8765。
 
-说明
+详细图文说明请查看项目仓库 docs/USER_GUIDE.md。
+
+三、数据位置
+%LOCALAPPDATA%\\MediaKing\\
+  index.db      索引数据库（只含元数据、向量与 OCR 文字，不含原图/原视频；可随时备份）
+  index.db.jobs.json  任务队列状态
+  mediaking.log 启动日志（出问题先看这里）
+
+四、说明
 - 照片不会上传，也不会被复制；索引只读取原始文件夹。
-- 本包已内置 Chinese-CLIP 模型（约 0.75 GB）和离线地名库，可断网使用；内置 ffmpeg 用于视频。
-- 首次索引 500 张照片在本机 CPU 上大约需要几分钟（后台进度可见）。
-- 已知问题：年度回忆/人脸尚未接入界面；屏幕翻拍照片可能影响事件标签；
-  “低置信度”是提示而不是绝对可靠的无答案判断；Android 视频的时区换算仍可能偏差。
+- {model_note}
+- 已支持：分页「加载更多」、精确匹配总数、低相关度提示分隔线、折叠连拍与灯箱连拍胶片条、后台定时自动增量索引、手机浏览器上传媒体。
+- 已知限制：年度回忆/人脸尚未接入 Web 界面；屏幕翻拍照片会自动隔离（如需搜索图片内文字请在源码环境安装 .[ocr]）；未签名安装包首次运行可能触发 SmartScreen 提示。
 """
     (stage / "使用说明.txt").write_text(text, encoding="utf-8")
+
+
+def find_iscc() -> Path:
+    found = shutil.which("ISCC") or shutil.which("ISCC.exe")
+    if found:
+        return Path(found)
+    candidates = (
+        Path(r"C:\Program Files (x86)\Inno Setup 6\ISCC.exe"),
+        Path(r"C:\Program Files\Inno Setup 6\ISCC.exe"),
+    )
+    for cand in candidates:
+        if cand.is_file():
+            return cand
+    raise SystemExit("未找到 Inno Setup 6 (ISCC.exe)，无法生成 Windows 安装包。")
+
+
+def build_windows_installer(stage: Path) -> Path:
+    from mediaking import __version__
+
+    iscc = find_iscc()
+    DIST.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        str(iscc),
+        f"/DMyAppVersion={__version__}",
+        f"/DMyStageDir={stage}",
+        f"/DMyDistDir={DIST}",
+        str(ISS_SCRIPT),
+    ]
+    run(cmd)
+    out = DIST / f"{APP_NAME}-{__version__}-win-x64-setup.exe"
+    if not out.is_file():
+        raise SystemExit(f"Inno Setup 输出未找到: {out}")
+    print(f"[done] {out}  ({out.stat().st_size / 1024**2:.1f} MB)")
+    return out
 
 
 def make_zip(stage: Path) -> Path:
@@ -199,25 +320,45 @@ def make_zip(stage: Path) -> Path:
 
 
 def main() -> int:
+    default_backend = "onnx" if sys.platform == "win32" else "torch"
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--backend", choices=("onnx", "torch"), default=default_backend,
+                        help="打包推理后端（Windows 默认 onnx）")
+    parser.add_argument("--onnx-variant", choices=("fp16", "fp32"), default="fp16",
+                        help="ONNX 权重变体（默认 fp16 无损权重存储 + FP32 推理）")
+    parser.add_argument("--installer", action="store_true",
+                        help="在 Windows 上使用 Inno Setup 6 生成 setup.exe 安装包")
     parser.add_argument("--no-model", action="store_true", help="不内置模型（首次启动下载）")
     parser.add_argument("--no-data", action="store_true", help="不内置离线地名库")
-    parser.add_argument("--no-zip", action="store_true", help="只生成 dist 目录，不压缩")
+    parser.add_argument("--no-zip", action="store_true", help="只生成 dist 目录，不压缩 zip")
     args = parser.parse_args()
 
     tag = platform_tag()
     if sys.platform not in ("win32", "darwin"):
         print("提示：这个脚本只用于 Windows / macOS 桌面版。", file=sys.stderr)
-    print(f"[build] platform={tag}  python={sys.version.split()[0]}")
+    print(
+        f"[build] platform={tag}  python={sys.version.split()[0]}  "
+        f"backend={args.backend}  onnx_variant={args.onnx_variant}"
+    )
     if not args.no_model:
-        prepare_model()
+        if args.backend == "onnx":
+            prepare_onnx_model(args.onnx_variant)
+        else:
+            prepare_model()
     if not args.no_data:
         prepare_geonames()
 
-    artifact = pyinstaller(args.no_model)
+    artifact = pyinstaller(args.no_model, args.backend)
     exe_dir = artifact / "Contents" / "MacOS" if artifact.suffix == ".app" else artifact
     if not args.no_model:
-        _copy_tree(ASSETS / MODEL_SUBDIR, exe_dir / MODEL_SUBDIR)
+        if args.backend == "onnx":
+            _copy_selected_files(
+                ASSETS / ONNX_SUBDIR,
+                exe_dir / ONNX_SUBDIR,
+                _onnx_files_for_variant(args.onnx_variant),
+            )
+        else:
+            _copy_tree(ASSETS / MODEL_SUBDIR, exe_dir / MODEL_SUBDIR)
     if not args.no_data:
         _copy_if_needed(ASSETS / "data" / "cities15000.txt", exe_dir / "data" / "cities15000.txt")
 
@@ -231,12 +372,29 @@ def main() -> int:
     else:
         shutil.move(str(artifact), str(stage))
         readme_dir = stage
-    write_readme(readme_dir)
+    write_readme(readme_dir, backend=args.backend, onnx_variant=args.onnx_variant)
+    if args.installer:
+        if sys.platform != "win32":
+            raise SystemExit("--installer 仅支持在 Windows 上运行。")
+        build_windows_installer(stage)
     if not args.no_zip:
         make_zip(stage)
-    else:
+    elif not args.installer:
         print(f"[done] {stage}")
     return 0
+
+
+def _copy_selected_files(src: Path, dst: Path, names: tuple[str, ...]) -> None:
+    if dst.exists():
+        shutil.rmtree(dst)
+    dst.mkdir(parents=True, exist_ok=True)
+    for name in names:
+        source = src / name
+        if not source.is_file():
+            raise SystemExit(f"待拷贝的模型文件缺失: {source}")
+        shutil.copy2(source, dst / name)
+    size = sum((dst / name).stat().st_size for name in names)
+    print(f"[assets] copied ONNX files ({', '.join(names)}) into {dst}  ({size / 1024**2:.1f} MB)")
 
 
 def _copy_tree(src: Path, dst: Path) -> None:

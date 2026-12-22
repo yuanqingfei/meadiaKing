@@ -25,14 +25,42 @@ import numpy as np
 from . import config
 
 
+def _load_processor(model_name: str, onnx_dir: Path):
+    from .clip_processor import ChineseClipProcessor
+
+    candidates = [onnx_dir]
+    try:
+        model_path = Path(model_name)
+        if model_path.is_dir():
+            candidates.append(model_path)
+    except OSError:
+        pass
+    for cand in candidates:
+        if (cand / "vocab.txt").is_file() and (cand / "preprocessor_config.json").is_file():
+            return ChineseClipProcessor.from_dir(cand)
+    from transformers import AutoProcessor
+
+    return AutoProcessor.from_pretrained(model_name)
+
+
 class OnnxEmbedder:
     def __init__(self, model_name: str, variant: str | None = None, onnx_dir: str | Path | None = None):
         import onnxruntime as ort
-        from transformers import AutoProcessor
 
         self.model_name = model_name
-        self.variant = (variant or os.environ.get("MEDIAKING_ONNX_VARIANT") or config.ONNX_VARIANT).lower()
         self.onnx_dir = Path(onnx_dir or config.ONNX_DIR)
+        if variant is not None:
+            chosen = variant.strip().lower()
+        elif "MEDIAKING_ONNX_VARIANT" in os.environ:
+            chosen = os.environ["MEDIAKING_ONNX_VARIANT"].strip().lower()
+        else:
+            default_variant = config.ONNX_VARIANT.lower()
+            if (not (self.onnx_dir / f"image_{default_variant}.onnx").is_file()
+                    and (self.onnx_dir / "image_fp16.onnx").is_file()):
+                chosen = "fp16"
+            else:
+                chosen = default_variant
+        self.variant = chosen
         self.image_path = self.onnx_dir / f"image_{self.variant}.onnx"
         self.text_path = self.onnx_dir / f"text_{self.variant}.onnx"
         for path in (self.image_path, self.text_path):
@@ -41,8 +69,8 @@ class OnnxEmbedder:
                     f"ONNX 模型不存在: {path}\n先运行 `python scripts/export_onnx.py` 生成模型。")
         self.image_session = ort.InferenceSession(str(self.image_path), providers=["CPUExecutionProvider"])
         self.text_session = ort.InferenceSession(str(self.text_path), providers=["CPUExecutionProvider"])
-        # Only the tokenizer/image preprocessor is used from transformers; no torch model.
-        self.proc = AutoProcessor.from_pretrained(model_name)
+        # Use local pure-Python processor when vocab/preprocessor files exist; fall back to transformers.
+        self.proc = _load_processor(model_name, self.onnx_dir)
         self.device = "onnx"
 
     @staticmethod

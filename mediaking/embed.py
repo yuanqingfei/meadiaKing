@@ -70,15 +70,27 @@ _cached: dict[str, object] = {}
 
 def get_embedder(model_name: str):
     """Return a cached embedder; MEDIAKING_BACKEND=onnx selects the ONNX Runtime backend."""
+    explicit_backend = "MEDIAKING_BACKEND" in os.environ
     backend = os.environ.get("MEDIAKING_BACKEND", config.EMBED_BACKEND).strip().lower()
+    if backend not in ("onnx", "onnxruntime") and not explicit_backend:
+        try:
+            import torch  # noqa: F401
+        except ImportError:
+            backend = "onnx"
     if backend in ("onnx", "onnxruntime"):
-        variant = (os.environ.get("MEDIAKING_ONNX_VARIANT") or config.ONNX_VARIANT).strip().lower()
-        key = f"onnx:{variant}:{model_name}"
+        if "MEDIAKING_ONNX_VARIANT" in os.environ:
+            variant_arg = os.environ["MEDIAKING_ONNX_VARIANT"].strip().lower()
+            cache_variant = variant_arg
+        else:
+            variant_arg = None
+            cache_variant = "auto"
+        key = f"onnx:{cache_variant}:{model_name}"
         if key not in _cached:
             from .embed_onnx import OnnxEmbedder
 
-            print(f"[model] loading {model_name} via ONNX Runtime ({variant})…")
-            _cached[key] = OnnxEmbedder(model_name, variant=variant)
+            emb = OnnxEmbedder(model_name, variant=variant_arg)
+            print(f"[model] loading {model_name} via ONNX Runtime ({emb.variant})…")
+            _cached[key] = emb
         return _cached[key]
     if model_name not in _cached:
         print(f"[model] loading {model_name} (local inference)…")
