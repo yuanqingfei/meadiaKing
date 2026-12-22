@@ -1,8 +1,8 @@
 # MediaKing · 本地私有的照片/视频 AI 搜索与回忆整理
 
-> 当前版本：**0.5**（桌面试用版，Windows x64 / Intel Mac）
+> 当前版本：**0.5**（Windows x64 精简安装包已发布 · 详见 **[完整使用说明（docs/USER_GUIDE.md）](docs/USER_GUIDE.md)**）
 > 一句话找到 “三年前在杭州吃火锅的照片”，并自动把相册整理成 **事件 → 旅行 → 年度故事 → 年度回忆视频**。
-> **全部在本机运行**：不上传任何照片、不调用任何云端 API（模型和离线地名库首次下载后即可断网使用）。
+> **全部在本机运行**：不上传任何照片、不调用任何云端 API（内置模型和离线地名库后即可断网使用）。
 
 ## 快速开始
 
@@ -40,6 +40,13 @@ Web 服务默认只绑定 `127.0.0.1`，不开放局域网或公网，照片、�
 mediaking serve --host 0.0.0.0 --password "你的口令" --auto-index-minutes 15
 ```
 
+Windows PowerShell（显式指定数据库和端口，推荐示例）：
+
+```powershell
+.\.venv\Scripts\mediaking.exe --db "$env:MEDIAKING_HOME\index.db" serve --host 0.0.0.0 --port 8765 --password "你的口令" --auto-index-minutes 15 --open
+```
+
+- **参数位置与默认值**：`--db` 是全局参数，必须写在 `serve` **前面**（默认 `$env:MEDIAKING_HOME\index.db`，未设置时为 `~\.mediaking\index.db`）；其余参数写在 `serve` **后面**（`--port` 默认 `8765`）。完整说明见 [docs/USER_GUIDE.md](docs/USER_GUIDE.md)。
 - **外网访问**：推荐在电脑和手机安装 Tailscale（个人免费，点对点加密直连），手机浏览器访问 `http://<电脑的Tailscale地址>:8765` 输入口令即可。
 - **新拍照片自动入库**：手机上可用 **Syncthing** 加密同步（保留 EXIF 拍摄时间与 GPS）到电脑相册子目录，打开「相册与索引 → 后台自动增量索引」即可定时巡检新文件（默认跳过 5 秒内仍在写入的文件）；也可以直接点页面右上角 **「上传媒体」** 从手机浏览器上传到 `<相册根目录>/手机上传` 并自动触发增量索引。
 - **免口令（不推荐）**：仅在完全可信的隔离私有网络下可加 `--allow-no-auth`。对应环境变量：`MEDIAKING_HOST`、`MEDIAKING_PASSWORD`、`MEDIAKING_AUTO_INDEX_MINUTES`。
@@ -141,34 +148,36 @@ python scripts/make_demo_library.py demo_library
 | [`server.py`](mediaking/server.py) | 本地 HTTP 适配器：回环地址限制、CSP、缩略图/原图、静态 Web UI |
 | [`web/`](mediaking/web/) | 无外部依赖的本地 Web 界面（HTML/CSS/JS） |
 
-## 分发给朋友试用（Windows x64 / Intel Mac）
+## 分发与桌面安装包（Windows x64 精简版）
+
+v0.5 起 Windows 安装包默认采用 **ONNX Runtime + 无损 FP16 权重存储 / FP32 推理 + 纯 Python 预处理**（移除打包中的 `torch` / `transformers` 等重型依赖），在保持与 PyTorch FP32 向量一致性 ≈ `0.9999997`、屏幕过滤阈值完全不变的前提下，大幅缩减安装包体积。
 
 在目标系统上构建（PyInstaller 不能交叉编译）：
 
-```bash
-pip install -e ".[build]"
-python scripts/build_desktop.py
+```powershell
+# 1) 导出无损 FP16 权重 ONNX 模型（可在独立的导出环境中运行）
+python scripts/export_onnx.py --outdir build_assets/models/onnx --no-quantize --drop-fp32
+
+# 2) 在不含 torch/transformers 的精简环境中构建 Windows 安装包（需 Inno Setup 6）
+python scripts/build_desktop.py --backend onnx --onnx-variant fp16 --installer --no-zip
 ```
 
-默认会把 Chinese-CLIP 权重（约 753 MB）和 GeoNames 一起放进包里，输出：
+主要输出：
 
-- Windows x64：`dist/MediaKing-win-x64.zip`（解压后双击 `MediaKing.exe`）；
-- Intel Mac（x86_64）：`dist/MediaKing-mac-x86_64.zip`（解压后得到 `MediaKing.app` 和 `使用说明.txt`）。
+- Windows x64 安装包：`dist/MediaKing-0.5-win-x64-setup.exe`（用户态安装，无需管理员权限，自动创建开始菜单/可选桌面快捷方式）；
+- 便携版 zip：去掉 `--no-zip` 可同时生成 `dist/MediaKing-win-x64.zip`；
+- 传统 PyTorch 版 / Intel Mac：`--backend torch` 保留兼容（Mac Intel 需使用 [macos-intel.txt](packaging/constraints/macos-intel.txt)）。
 
-朋友不需要装 Python、ffmpeg 或联网下载模型。窗口版启动器 [desktop.py](mediaking/desktop.py) 会：
-自动选一个空闲的 `127.0.0.1` 端口、打开默认浏览器、把索引放在系统用户数据目录
-（Windows `%LOCALAPPDATA%\MediaKing`，macOS `~/Library/Application Support/MediaKing`），
-日志写入同目录的 `mediaking.log`。页面右上角的「退出」会停止本地服务。
+用户不需要装 Python、ffmpeg 或联网下载模型。窗口版启动器 [desktop.py](mediaking/desktop.py) 会：
+优先绑定 `127.0.0.1:8765`（占用时自动切换空闲端口）、打开默认浏览器、把索引放在系统用户数据目录
+（Windows `%LOCALAPPDATA%\MediaKing`），日志写入同目录的 `mediaking.log`。带参数运行
+（例如 `MediaKing.exe serve --host 0.0.0.0 --password ...`）会直接透传给命令行入口。
+页面右上角的「退出」会停止本地服务。
 
-**Intel Mac 注意**：PyTorch 最后一个提供 macOS x86_64 wheel 的版本是 2.2.2，而 transformers 5.x 要求
-torch ≥ 2.6，所以 Mac Intel 构建必须使用 [macos-intel.txt](packaging/constraints/macos-intel.txt) 里的固定版本
-（torch 2.2.2 / transformers 4.57.1 / numpy 1.26.4）。CI 模板在
-`packaging/build-desktop.workflow.yml`：复制到 `.github/workflows/build-desktop.yml` 并提交后，
-在 Actions 里手动运行，或推送 `v*` tag，即可下载两个 zip。它包含 `windows-latest` 和
-`macos-15-intel` 两个任务（后者是 GitHub 目前唯一还提供的 x86_64 macOS runner）。
-未签名的试用包在 Windows 会弹 SmartScreen、在 macOS 需要右键 → 打开（或「仍要打开」）。
-
-`--no-model` 可以构建不内置模型的小包（首次启动从 Hugging Face 下载）；`--no-zip` 只生成目录。
+GitHub Actions 工作流在 [.github/workflows/build-desktop.yml](.github/workflows/build-desktop.yml)（模板同步保存在
+`packaging/build-desktop.workflow.yml`）：推送 `v*` tag 或手动触发时会构建精简 Windows 安装包、验证 FP16 ONNX 与
+PyTorch FP32 的向量一致性、运行离线端到端冒烟测试并上传到 GitHub Release。未签名的安装包在 Windows 首次运行会弹
+SmartScreen（「更多信息 → 仍要运行」）。
 
 ## 路线图 & ONNX Runtime 推理（可选）
 

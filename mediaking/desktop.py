@@ -1,10 +1,17 @@
 """Windowed desktop launcher for the packaged (PyInstaller) MediaKing app.
 
-The packaged distribution is deliberately just the local Web App in a native launcher:
-it picks a free loopback port, opens the default browser, and stores data in the platform
-user-data directory. No console window is shown; logs go to ``<home>/mediaking.log``.
+The packaged distribution runs the local Web App in a native launcher: it prefers port
+8765 (falling back to a free loopback port if busy), opens the default browser, and stores
+data in the platform user-data directory. No console window is shown; logs go to
+``<home>/mediaking.log``. Passing CLI arguments (e.g. ``MediaKing.exe serve --host 0.0.0.0
+--password ...``) delegates directly to ``mediaking.cli.main`` using the bundled assets.
 
-Bundled layout next to the executable::
+Preferred slim ONNX layout next to the executable::
+
+    models/onnx/{image_fp16.onnx,text_fp16.onnx,vocab.txt,preprocessor_config.json,config.json}
+    data/cities15000.txt
+
+Legacy PyTorch layout (still supported)::
 
     models/chinese-clip-vit-base-patch16/{config.json,preprocessor_config.json,vocab.txt,pytorch_model.bin}
     data/cities15000.txt
@@ -16,11 +23,13 @@ from __future__ import annotations
 
 import os
 import shutil
+import socket
 import sys
 import traceback
 from pathlib import Path
 
 APP_NAME = "MediaKing"
+PREFERRED_PORT = 8765
 
 
 def _app_dir() -> Path:
@@ -56,6 +65,39 @@ def _redirect_streams(log_path: Path):
         return None
 
 
+def _attach_console_or_log(log_path: Path) -> None:
+    """When a windowed exe is invoked with CLI args, attach to the parent console if present."""
+    if sys.stdout is not None and sys.stderr is not None:
+        return
+    if sys.platform == "win32":
+        try:
+            import ctypes
+
+            if ctypes.windll.kernel32.AttachConsole(-1):
+                if sys.stdout is None:
+                    sys.stdout = open("CONOUT$", "w", encoding="utf-8", errors="replace", buffering=1)
+                if sys.stderr is None:
+                    sys.stderr = open("CONOUT$", "w", encoding="utf-8", errors="replace", buffering=1)
+                return
+        except Exception:
+            pass
+    _redirect_streams(log_path)
+
+
+def _pick_desktop_port(host: str, preferred: int = PREFERRED_PORT) -> int:
+    """Return ``preferred`` (8765) if bindable without reuse, otherwise 0 (OS-chosen)."""
+    probe_host = "127.0.0.1" if host in ("0.0.0.0", "::", "") else host
+    family = socket.AF_INET6 if ":" in probe_host else socket.AF_INET
+    try:
+        with socket.socket(family, socket.SOCK_STREAM) as sock:
+            if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            sock.bind((probe_host, preferred))
+            return preferred
+    except OSError:
+        return 0
+
+
 def _show_error(message: str, title: str = "MediaKing 启动失败"):
     """Best-effort native error dialog; the log file is the fallback."""
     try:
@@ -78,11 +120,20 @@ def _show_error(message: str, title: str = "MediaKing 启动失败"):
 
 
 def _prepare_bundled_assets(app_dir: Path, data_home: Path) -> None:
-    model_dir = app_dir / "models" / "chinese-clip-vit-base-patch16"
-    if model_dir.is_dir():
-        os.environ.setdefault("MEDIAKING_MODEL", str(model_dir))
+    onnx_dir = app_dir / "models" / "onnx"
+    if (onnx_dir / "image_fp16.onnx").is_file() or (onnx_dir / "image_fp32.onnx").is_file():
+        variant = "fp16" if (onnx_dir / "image_fp16.onnx").is_file() else "fp32"
+        os.environ.setdefault("MEDIAKING_BACKEND", "onnx")
+        os.environ.setdefault("MEDIAKING_ONNX_DIR", str(onnx_dir))
+        os.environ.setdefault("MEDIAKING_ONNX_VARIANT", variant)
         for key in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE", "HF_DATASETS_OFFLINE"):
             os.environ.setdefault(key, "1")
+    else:
+        model_dir = app_dir / "models" / "chinese-clip-vit-base-patch16"
+        if model_dir.is_dir():
+            os.environ.setdefault("MEDIAKING_MODEL", str(model_dir))
+            for key in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE", "HF_DATASETS_OFFLINE"):
+                os.environ.setdefault(key, "1")
 
     # GeoNames cities15000 is tiny; ship it so the first search never needs the network.
     geo_src = app_dir / "data" / "cities15000.txt"
@@ -92,28 +143,46 @@ def _prepare_bundled_assets(app_dir: Path, data_home: Path) -> None:
         shutil.copy2(geo_src, geo_dst)
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
+    args_list = list(sys.argv[1:] if argv is None else argv)
     app_dir = _app_dir()
     data_home = Path(os.environ.get("MEDIAKING_HOME") or _default_data_home()).expanduser()
     data_home.mkdir(parents=True, exist_ok=True)
     os.environ.setdefault("MEDIAKING_HOME", str(data_home))
     os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
     os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
+
+    if args_list:
+        _attach_console_or_log(data_home / "mediaking.log")
+        _prepare_bundled_assets(app_dir, data_home)
+        from mediaking.cli import main as cli_main
+
+        cli_main(args_list)
+        return 0
+
     _redirect_streams(data_home / "mediaking.log")
     try:
         _prepare_bundled_assets(app_dir, data_home)
         from mediaking import config  # imported after env vars are set
 
         print(f"[desktop] MediaKing starting; home={config.HOME}; db={config.DEFAULT_DB}", flush=True)
+        print(
+            f"[desktop] backend={config.EMBED_BACKEND}; "
+            f"onnx_dir={config.ONNX_DIR}; variant={config.ONNX_VARIANT}",
+            flush=True,
+        )
         if os.environ.get("MEDIAKING_MODEL"):
             print(f"[desktop] model={os.environ['MEDIAKING_MODEL']}", flush=True)
         from mediaking.server import serve_app
 
         # MEDIAKING_DESKTOP_PORT / MEDIAKING_NO_BROWSER exist for automated smoke tests.
-        try:
-            port = int(os.environ.get("MEDIAKING_DESKTOP_PORT", "0"))
-        except ValueError:
-            port = 0
+        if "MEDIAKING_DESKTOP_PORT" in os.environ:
+            try:
+                port = int(os.environ["MEDIAKING_DESKTOP_PORT"])
+            except ValueError:
+                port = 0
+        else:
+            port = _pick_desktop_port(config.BIND_HOST, PREFERRED_PORT)
         open_browser = os.environ.get("MEDIAKING_NO_BROWSER") != "1"
         auto_mins = config.AUTO_INDEX_MINUTES if "MEDIAKING_AUTO_INDEX_MINUTES" in os.environ else None
         serve_app(
