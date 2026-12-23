@@ -173,6 +173,15 @@ class MediaService:
         if t is not None and t.is_alive():
             t.join(timeout=1.0)
 
+    def pause_active(self) -> None:
+        """Ask the running job to stop at its next checkpoint (used on quit); it stays resumable."""
+        with self._lock:
+            if self._active_job_id is not None:
+                try:
+                    self.control_job(self._active_job_id, "pause")
+                except (ServiceError, OSError):
+                    pass
+
     def _ensure_auto_thread(self) -> None:
         with self._lock:
             if self._stop_event.is_set():
