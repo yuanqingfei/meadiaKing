@@ -419,7 +419,7 @@ class MediaKingRequestHandler(BaseHTTPRequestHandler):
         rec = self.server.service.engine.media_record(media_id)
         if rec is None:
             raise ServiceError("not_found", "媒体不存在", 404)
-        size = self._int_query(qs, "size", 480, 64, 1024)
+        size = self._int_query(qs, "size", 480, 64, 2048)
         t = self._float_query(qs, "t", 0.0)
         data = thumb_jpeg(rec, t=t, size=size)
         self._send_bytes(200, data, "image/jpeg", cache_control="private, max-age=3600",

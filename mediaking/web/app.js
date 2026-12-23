@@ -4,6 +4,17 @@
 
   const $id = (id) => document.getElementById(id);
   const ACTIVE_STATES = new Set(["queued", "running", "paused", "pausing", "cancelling"]);
+  const RAW_EXTS = new Set([
+    ".nef", ".nrw", ".cr3", ".cr2", ".crw", ".raf", ".dng", ".raw",
+    ".arw", ".srf", ".sr2", ".orf", ".rw2", ".rwl", ".pef", ".srw",
+    ".3fr", ".iiq", ".dcr", ".kdc", ".mrw", ".erf",
+  ]);
+  const PREVIEW_ONLY_EXTS = new Set([".heic", ".heif", ".tif", ".tiff", ...RAW_EXTS]);
+  const fileExt = (name) => {
+    const s = String(name || "");
+    const idx = s.lastIndexOf(".");
+    return idx >= 0 ? s.slice(idx).toLowerCase() : "";
+  };
 
   const state = {
     stats: null,
@@ -276,6 +287,11 @@
       const badge = document.createElement("span");
       badge.className = "kind-badge";
       badge.textContent = "音频";
+      link.appendChild(badge);
+    } else if (RAW_EXTS.has(fileExt(hit.name))) {
+      const badge = document.createElement("span");
+      badge.className = "kind-badge";
+      badge.textContent = `RAW · ${fileExt(hit.name).slice(1).toUpperCase()}`;
       link.appendChild(badge);
     }
     if (hit.score !== null && hit.score !== undefined) {
@@ -601,12 +617,16 @@
       const img = document.createElement("img");
       img.alt = hit.name || "";
       img.decoding = "async";
-      img.src = `/api/media/${hit.id}`;
-      img.addEventListener("error", () => {
-        if (img.dataset.fallback) return;
-        img.dataset.fallback = "1";
-        img.src = `/api/thumb/${hit.id}?size=1024`;
-      });
+      if (PREVIEW_ONLY_EXTS.has(fileExt(hit.name))) {
+        img.src = `/api/thumb/${hit.id}?size=1600`;
+      } else {
+        img.src = `/api/media/${hit.id}`;
+        img.addEventListener("error", () => {
+          if (img.dataset.fallback) return;
+          img.dataset.fallback = "1";
+          img.src = `/api/thumb/${hit.id}?size=1600`;
+        });
+      }
       media.appendChild(img);
     }
 

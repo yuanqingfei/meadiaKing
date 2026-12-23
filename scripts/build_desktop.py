@@ -178,6 +178,7 @@ def pyinstaller(no_model: bool, backend: str) -> Path:
         "--add-data", f"{ROOT / 'mediaking' / 'web'}{os.pathsep}mediaking/web",
         "--collect-all", "imageio_ffmpeg",
         "--collect-all", "pillow_heif",
+        "--collect-all", "rawpy",
     ]
     if backend == "onnx":
         cmd.extend([
