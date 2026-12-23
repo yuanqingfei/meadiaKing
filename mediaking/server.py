@@ -30,7 +30,7 @@ from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 from . import __version__, config, place_report
 from .people import PeopleError
-from .report import thumb_jpeg
+from .report import BROWSER_IMAGES, thumb_jpeg, view_jpeg
 from .service import MediaService, ServiceError
 
 WEB_DIR = Path(__file__).resolve().with_name("web")
@@ -487,6 +487,9 @@ class MediaKingRequestHandler(BaseHTTPRequestHandler):
             self._require_auth()
             media_id = self._parse_id(path[len("/api/thumb/"):])
             self._serve_thumb(media_id, qs)
+        elif path.startswith("/api/view/"):
+            self._require_auth()
+            self._serve_view(self._parse_id(path[len("/api/view/"):]))
         elif path.startswith("/api/media/"):
             self._require_auth()
             media_id = self._parse_id(path[len("/api/media/"):])
@@ -525,6 +528,22 @@ class MediaKingRequestHandler(BaseHTTPRequestHandler):
         data = thumb_jpeg(rec, t=t, size=size)
         self._send_bytes(200, data, "image/jpeg", cache_control="private, max-age=3600",
                          extra_headers={"Content-Disposition": "inline"})
+
+    def _serve_view(self, media_id: int):
+        """The original, in a form a browser can display instead of offering it as a download."""
+        rec = self.server.service.engine.media_record(media_id)
+        if rec is None or rec["kind"] != "photo" or Path(rec["path"]).suffix.lower() in BROWSER_IMAGES:
+            self._serve_media(media_id)
+            return
+        path = Path(rec["path"])
+        if not path.is_file():
+            raise ServiceError("not_found", "原始文件不在原位置（可能已移动）", 404)
+        try:
+            data = view_jpeg(path)
+        except Exception as exc:  # noqa: BLE001
+            raise ServiceError("unreadable_image", f"无法显示这张图片：{path.name}", 422) from exc
+        self._send_bytes(200, data, "image/jpeg", cache_control="private, max-age=3600", extra_headers={
+            "Content-Disposition": f"inline; filename*=UTF-8''{quote(path.stem)}.jpg"})
 
     def _serve_places_export(self, located_only: bool):
         name = f"照片地点_{time.strftime('%Y%m%d_%H%M')}.xlsx"

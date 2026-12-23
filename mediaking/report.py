@@ -11,6 +11,7 @@ from pathlib import Path
 from PIL import Image
 
 from .metadata import find_ffmpeg, jpeg_frame_filter, load_image
+from .proc import HIDDEN
 
 CSS = """
 :root{--bg:#0f1115;--card:#181b22;--muted:#8b93a7;--fg:#e8ebf2;--acc:#f5b041}
@@ -40,7 +41,7 @@ def thumb_jpeg(rec: dict, t: float | None = None, size: int = 360) -> bytes:
                     raise RuntimeError("未找到 ffmpeg，无法生成视频缩略图")
                 subprocess.run([ffmpeg, "-v", "error", "-ss", f"{t or 0:.2f}", "-i", rec["path"],
                                 "-vf", jpeg_frame_filter(size), "-frames:v", "1", str(out)],
-                               check=True, timeout=30, stdin=subprocess.DEVNULL)
+                               check=True, timeout=30, stdin=subprocess.DEVNULL, **HIDDEN)
                 im = load_image(out, size)
         else:
             im = load_image(Path(rec["path"]), size)
@@ -48,6 +49,18 @@ def thumb_jpeg(rec: dict, t: float | None = None, size: int = 360) -> bytes:
         im = Image.new("RGB", (size, size * 3 // 4), (40, 44, 56))
     buf = io.BytesIO()
     im.save(buf, "JPEG", quality=85 if size >= 1024 else 78)
+    return buf.getvalue()
+
+
+# Formats every current browser shows by itself; anything else is converted for viewing.
+BROWSER_IMAGES = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".avif"}
+
+
+def view_jpeg(path: Path) -> bytes:
+    """Full-size JPEG of a RAW / HEIC / TIFF photo, for looking at the original in a browser."""
+    im = load_image(path, 20_000)
+    buf = io.BytesIO()
+    im.save(buf, "JPEG", quality=92)
     return buf.getvalue()
 
 

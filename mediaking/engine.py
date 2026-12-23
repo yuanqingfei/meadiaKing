@@ -16,6 +16,7 @@ from . import config
 from .db import DB
 from .indexer import index_folder
 from .metadata import video_capabilities
+from .ocr import is_available as ocr_available
 from .people import PeopleStore
 from .places import index_names
 from .search import Hit, Library, SearchPage
@@ -116,6 +117,7 @@ class MediaEngine:
                 "videos": kinds.get("video", 0),
                 "audios": kinds.get("audio", 0),
                 "excluded_screen": excluded_screen,
+                "ocr_available": ocr_available(),
                 "ocr_indexed": ocr_indexed,
                 "ocr_with_text": ocr_with_text,
                 "geotagged": geo,

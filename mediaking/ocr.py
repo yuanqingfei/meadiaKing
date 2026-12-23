@@ -6,8 +6,9 @@ findable without mixing them back into the photo/CLIP results.
 """
 from __future__ import annotations
 
-import threading
+import importlib.util
 import re
+import threading
 from datetime import datetime
 from pathlib import Path
 
@@ -18,12 +19,7 @@ _engine_lock = threading.Lock()
 
 
 def is_available() -> bool:
-    try:
-        import rapidocr  # noqa: F401
-
-        return True
-    except Exception:
-        return False
+    return importlib.util.find_spec("rapidocr") is not None
 
 
 def get_engine():
@@ -40,15 +36,17 @@ def recognize(path: str | Path) -> dict:
     """Return {"text", "line_count", "mean_score"} for one image; never raises on decode."""
     try:
         engine = get_engine()
+        from .raw_image import is_raw_path
+
         try:
+            if is_raw_path(Path(path)):       # would otherwise read the tiny thumbnail inside NEF / DNG
+                raise ValueError("camera RAW")
             res = engine(str(path))
         except Exception:
-            # HEIC and other formats RapidOCR cannot open directly go through Pillow.
-            import numpy as np
-
+            # RAW, HEIC and other formats RapidOCR cannot open directly.
             from .metadata import load_image
 
-            res = engine(np.asarray(load_image(Path(path), 1600)))
+            res = engine(load_image(Path(path), 2200))
         txts = getattr(res, "txts", None) or ()
         scores = getattr(res, "scores", None) or ()
         kept = []
@@ -98,7 +96,7 @@ def backfill(db, limit: int | None = None, progress=None, checkpoint=lambda: Non
             yield from rows
             last = rows[-1]["id"]
 
-    for index, row in enumerate(batches(), 1):
+    for row in batches():
         checkpoint()
         result = recognize(row["path"])
         db.conn.execute(
@@ -109,8 +107,7 @@ def backfill(db, limit: int | None = None, progress=None, checkpoint=lambda: Non
         )
         processed += 1
         with_text += int(bool(result["text"]))
-        if index % 10 == 0:
-            db.commit()
+        db.commit()      # never hold the write lock while the next image is recognised
         if progress is not None:
             try:
                 progress({"stage": "ocr", "done": processed, "total": total,
@@ -269,7 +266,7 @@ def search_ocr(db, query: str, top_k: int = 20, require_all: bool = True) -> lis
     if not terms:
         return []
     joiner = " AND " if require_all else " OR "
-    where = joiner.join(["lower(o.text) LIKE ? ESCAPE '\\'"] * len(terms))
+    where = joiner.join(["replace(lower(o.text),' ','') LIKE ? ESCAPE '\\'"] * len(terms))
     params = ["%" + _escape_like(t.lower()) + "%" for t in terms]
     rows = db.conn.execute(
         "SELECT m.id, m.path, m.taken_at, m.city, m.kind, o.text, o.mean_score, o.line_count "
@@ -280,7 +277,7 @@ def search_ocr(db, query: str, top_k: int = 20, require_all: bool = True) -> lis
     hits = []
     for row in rows:
         text = row["text"]
-        lower = text.lower()
+        lower = text.lower().replace(" ", "")      # OCR puts spaces between label and value
         counts = [lower.count(t.lower()) for t in terms]
         if require_all and any(c <= 0 for c in counts):
             continue

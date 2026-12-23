@@ -80,7 +80,7 @@ jobs:
         run: |
           python -m venv .venv-pack
           .venv-pack\Scripts\python.exe -m pip install --upgrade pip
-          .venv-pack\Scripts\python.exe -m pip install "pillow>=10" "pillow-heif>=0.16" "rawpy>=0.21" "pystray>=0.19" "pywebview>=5.0" "numpy>=1.26" "psutil>=5.9" "imageio-ffmpeg>=0.5" "onnxruntime>=1.20" "pyinstaller>=6.0"
+          .venv-pack\Scripts\python.exe -m pip install "pillow>=10" "pillow-heif>=0.16" "rawpy>=0.21" "pystray>=0.19" "pywebview>=5.0" "numpy>=1.26" "psutil>=5.9" "imageio-ffmpeg>=0.5" "onnxruntime>=1.20" "rapidocr>=3.0" "jieba>=0.42" "pyinstaller>=6.0"
           .venv-pack\Scripts\python.exe -m pip install --no-deps -e .
           if (-not (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe") -and -not (Test-Path "C:\Program Files\Inno Setup 6\ISCC.exe")) {
             choco install innosetup --no-progress -y
@@ -101,7 +101,7 @@ jobs:
           import time
           import urllib.request
           from pathlib import Path
-          from PIL import Image
+          from PIL import Image, ImageDraw, ImageFont
 
           if hasattr(sys.stdout, "reconfigure"):
               sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -119,6 +119,14 @@ jobs:
               exif = Image.Exif()
               exif.get_ifd(0x8825).update({1: "N", 2: (31.0, 55.0, 38.28), 3: "E", 4: (119.0, 44.0, 57.44)})
               Image.new("RGB", (240, 320), (30, 160, 80)).save(photos / "forest.jpg", quality=92, exif=exif)
+
+              # A scanned page: must be recognised as a document and be found by its text.
+              page = Image.new("RGB", (1200, 1600), "white")
+              draw = ImageDraw.Draw(page)
+              font = ImageFont.load_default(44)
+              for i in range(26):
+                  draw.text((80, 60 + i * 58), f"INVOICE 20261223  Item {i:02}  Total 3288.00", font=font, fill="black")
+              page.save(photos / "invoice.png")
 
               env = os.environ.copy()
               env["MEDIAKING_HOME"] = str(home)
@@ -186,7 +194,20 @@ jobs:
                   jstats = job.get("stats") or {}
                   totals = jstats.get("totals", jstats)
                   print("Index job stats:", jstats)
-                  assert totals.get("photos", 0) + totals.get("excluded_screen", 0) == 2, jstats
+                  assert totals.get("photos", 0) + totals.get("excluded_screen", 0) == 3, jstats
+                  assert totals.get("excluded_screen", 0) >= 1, jstats
+
+                  deadline = time.time() + 180
+                  while True:
+                      jobs = req("GET", "/api/jobs/current")[1]
+                      if not jobs["jobs"]:
+                          break
+                      assert time.time() < deadline, jobs
+                      time.sleep(0.5)
+                  assert jobs["job"]["kind"] == "ocr" and jobs["job"]["state"] == "done", jobs
+                  found = req("POST", "/api/search-text", {"query": "INVOICE 20261223"})[1]
+                  assert [h["name"] for h in found["hits"]] == ["invoice.png"], found
+                  print("OCR ok:", jobs["job"]["stats"])
 
                   code, sres = req("POST", "/api/search", {"query": "风景照片"})
                   assert code == 200, sres
@@ -312,7 +333,7 @@ jobs:
       - name: Install build dependencies (Intel Mac pins)
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -e ".[build]" -c packaging/constraints/macos-intel.txt
+          python -m pip install -e ".[build,ocr]" -c packaging/constraints/macos-intel.txt
 
       - name: Build macOS Intel bundle (with bundled model and gazetteer)
         run: python scripts/build_desktop.py --backend torch

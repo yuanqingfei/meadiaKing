@@ -193,10 +193,14 @@ def pyinstaller(no_model: bool, backend: str) -> Path:
         "--collect-all", "pystray",
     ]
     import importlib.util
-    for pkg in ("webview", "pythonnet", "clr_loader"):
+    for pkg in ("webview", "pythonnet", "clr_loader", "rapidocr"):
         if importlib.util.find_spec(pkg) is not None:
             cmd.extend(["--collect-all", pkg])
     cmd.extend(["--collect-all", "onnxruntime"])   # faces need it with either backend
+    if importlib.util.find_spec("jieba") is not None:
+        jieba_dir = Path(importlib.util.find_spec("jieba").origin).parent
+        cmd.extend(["--hidden-import", "jieba", "--add-data", f"{jieba_dir / 'dict.txt'}{os.pathsep}jieba",
+                    "--exclude-module", "jieba.lac_small"])
     if backend == "onnx":
         cmd.extend([
             "--hidden-import", "mediaking.embed_onnx",
@@ -288,7 +292,7 @@ def write_readme(stage: Path, backend: str = "onnx", onnx_variant: str = "fp16")
 - {model_note}
 - 已支持：分页「加载更多」、精确匹配总数、低相关度提示分隔线、折叠连拍与灯箱连拍胶片条、后台定时自动增量索引、手机浏览器上传媒体。
 - 人物识别：点页面右上角「人物」→「开始识别人物」，命名后可搜索「妈妈在海边」。人脸数据只存本机，可一键清除。
-- 已知限制：年度回忆尚未接入 Web 界面；屏幕翻拍照片会自动隔离（如需搜索图片内文字请在源码环境安装 .[ocr]）；未签名安装包首次运行可能触发 SmartScreen 提示。
+- 已知限制：年度回忆尚未接入 Web 界面；屏幕翻拍、截图和文档会单独存放，勾选「也搜图片文字」可搜索其中的文字；未签名安装包首次运行可能触发 SmartScreen 提示。
 """
     (stage / "使用说明.txt").write_text(text, encoding="utf-8")
 
@@ -371,6 +375,8 @@ def main() -> int:
         prepare_geonames()
 
     artifact = pyinstaller(args.no_model, args.backend)
+    for unused in artifact.rglob("opencv_videoio_ffmpeg*.dll"):     # 28 MB; MediaKing has its own ffmpeg
+        unused.unlink()
     exe_dir = artifact / "Contents" / "MacOS" if artifact.suffix == ".app" else artifact
     if not args.no_model:
         if args.backend == "onnx":
