@@ -14,8 +14,10 @@ import mimetypes
 import os
 import re
 import secrets
+import shutil
 import socket
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -26,7 +28,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
-from . import __version__, config
+from . import __version__, config, place_report
 from .people import PeopleError
 from .report import thumb_jpeg
 from .service import MediaService, ServiceError
@@ -468,6 +470,12 @@ class MediaKingRequestHandler(BaseHTTPRequestHandler):
             self._require_auth()
             self._send_bytes(200, service.engine.people.face_thumb(self._parse_id(path[len("/api/face-thumb/"):])),
                              "image/jpeg", cache_control="private, max-age=3600")
+        elif path == "/api/places":
+            self._require_auth()
+            self._send_json(200, place_report.summary(service.engine.db_path))
+        elif path == "/api/places/export.xlsx":
+            self._require_auth()
+            self._serve_places_export(located_only=(qs.get("located") or ["0"])[0] == "1")
         elif path == "/api/jobs/current":
             self._require_auth()
             self._send_json(200, service.queue_status())
@@ -517,6 +525,22 @@ class MediaKingRequestHandler(BaseHTTPRequestHandler):
         data = thumb_jpeg(rec, t=t, size=size)
         self._send_bytes(200, data, "image/jpeg", cache_control="private, max-age=3600",
                          extra_headers={"Content-Disposition": "inline"})
+
+    def _serve_places_export(self, located_only: bool):
+        name = f"照片地点_{time.strftime('%Y%m%d_%H%M')}.xlsx"
+        with tempfile.TemporaryFile() as f:
+            place_report.export(self.server.service.engine.db_path, f, located_only=located_only)
+            size = f.tell()
+            f.seek(0)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+            self.send_header("Content-Length", str(size))
+            self.send_header("Content-Disposition", f"attachment; filename*=UTF-8''{quote(name)}")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            if self.command != "HEAD":
+                shutil.copyfileobj(f, self.wfile)
 
     def _parse_range(self, header: str, size: int) -> tuple[int, int] | None:
         m = _RANGE_RE.match(header.strip())
@@ -732,6 +756,7 @@ def serve_app(*, db_path: str | Path | None = None, port: int = 8765,
     else:
         print("后台自动增量索引：已关闭（可在「相册与索引」中开启）", flush=True)
 
+    server.service.fill_places()
     data_home = server.service.engine.db_path.parent
     inst = SingleInstanceFile(data_home)
     inst.write(actual_port, host)

@@ -94,6 +94,9 @@ find show me my all photos photo pictures picture videos video of from in at the
                  key=len, reverse=True)
 
 
+LEVELS = ("province", "city", "district", "township", "village")
+
+
 @dataclass
 class Query:
     raw: str
@@ -103,6 +106,7 @@ class Query:
     weekdays: set[int] | None = None                         # 0=Mon
     places: list[tuple[str, list[City]]] = field(default_factory=list)
     kind: str | None = None                                  # photo | video | None
+    local_places: list[tuple[str, dict[str, set[str]]]] = field(default_factory=list)  # typed name, {column: names}
     people: list[tuple[str, dict[int, float]]] = field(default_factory=list)  # name, {media_id: second}
     semantic: str = ""
     explain: list[str] = field(default_factory=list)
@@ -122,6 +126,15 @@ class Query:
         return True
 
     def match_place(self, rec: dict) -> bool:
+        if self.local_places:
+            # 「江苏丹阳」 narrows down, 「杭州和上海」 means either.
+            groups: dict[int, bool] = {}
+            for _, columns in self.local_places:
+                key = max(map(LEVELS.index, columns))
+                hit = any(rec.get(col) in names for col, names in columns.items())
+                groups[key] = groups.get(key, False) or hit
+            if not all(groups.values()):
+                return False
         if not self.places:
             return True
         if rec.get("lat") is None:
@@ -164,7 +177,8 @@ def parse_query(text: str, gaz: Gazetteer | None = None, now: datetime | None = 
                 known_points: list[tuple[float, float]] | None = None,
                 year_span: tuple[int, int] | None = None,
                 known_countries: set[str] | None = None,
-                people: dict[str, dict[int, float]] | None = None) -> Query:
+                people: dict[str, dict[int, float]] | None = None,
+                place_names: dict[str, dict[str, set[str]]] | None = None) -> Query:
     now = now or datetime.now()
     q = Query(raw=text)
     s = text.strip()
@@ -309,7 +323,25 @@ def parse_query(text: str, gaz: Gazetteer | None = None, now: datetime | None = 
     elif has_a and not has_v and not has_p:
         q.kind = "audio"; q.explain.append("类型: 音频")
 
-    # --- places
+    # --- places that occur in the library, longest name first
+    if place_names:
+        longest = max(map(len, place_names))
+        i = 0
+        while i < len(s):
+            for size in range(min(longest, len(s) - i), 1, -1):
+                typed = s[i:i + size]
+                found = place_names.get(typed.lower())
+                if not found:
+                    continue
+                if typed.isascii() and (s[i - 1:i].isalnum() or s[i + size:i + size + 1].isalnum()):
+                    continue
+                q.local_places.append((typed, found))
+                q.explain.append(f"地点: {typed}")
+                s = s[:i] + " " + s[i + size:]
+                break
+            i += 1
+
+    # --- other places
     if gaz is not None:
         for name, cities in gaz.find_in_text(s):
             if not _plausible_place(name, cities, known_points, known_countries):
@@ -326,6 +358,8 @@ def parse_query(text: str, gaz: Gazetteer | None = None, now: datetime | None = 
         else:
             s = s.replace(f_, " ")
     s = re.sub(r"[\s，。,.!?！？、；;:：\"'“”‘’()（）]+", " ", s).strip()
+    if q.people or q.local_places or q.places:      # 「杭州和上海」 leaves a lone 「和」
+        s = " ".join(w for w in s.split() if w not in ("和", "跟", "与", "或", "及"))
     q.semantic = s
     if s:
         q.explain.append(f"内容: {s}")

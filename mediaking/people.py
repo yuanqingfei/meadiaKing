@@ -21,6 +21,7 @@ from PIL import Image
 
 from . import config, faces as F
 from .db import DB
+from .places import full_address
 
 MATCH = 0.50           # face <-> face / person cosine (300 labelled pairs: no false match >= 0.363)
 MERGE = 0.65           # centroid <-> centroid
@@ -366,8 +367,8 @@ class PeopleStore:
             total = db.conn.execute(
                 "SELECT COUNT(DISTINCT f.media_id) FROM faces f JOIN media m ON m.id=f.media_id "
                 "WHERE f.person_id=? AND COALESCE(m.is_screen,0)=0", (person_id,)).fetchone()[0]
-            keys = ("id", "kind", "taken_at", "city", "country", "width", "height", "duration", "face_id")
-            hits = [{**{k: r[k] for k in keys}, "name": Path(r["path"]).name,
+            keys = ("id", "kind", "taken_at", "city", "district", "country", "width", "height", "duration", "face_id")
+            hits = [{**{k: r[k] for k in keys}, "address": full_address(r), "place_near": r["place_source"] == "near", "name": Path(r["path"]).name,
                      "best_t": r["face_t"] if r["kind"] == "video" else None} for r in rows[:limit]]
             more = len(rows) > limit
             return {"person": {"id": person["id"], "name": person["name"], "hidden": bool(person["hidden"])},

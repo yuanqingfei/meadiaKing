@@ -186,6 +186,7 @@ def pyinstaller(no_model: bool, backend: str) -> Path:
         "--specpath", str(ROOT / "build"),
         "--paths", str(ROOT),
         "--add-data", f"{ROOT / 'mediaking' / 'web'}{os.pathsep}mediaking/web",
+        "--add-data", f"{ROOT / 'mediaking' / 'geodata'}{os.pathsep}mediaking/geodata",
         "--collect-all", "imageio_ffmpeg",
         "--collect-all", "pillow_heif",
         "--collect-all", "rawpy",

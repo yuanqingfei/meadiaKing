@@ -19,6 +19,7 @@ from .metadata import (
     read_audio_meta, read_video_meta,
 )
 from .ocr import backfill as ocr_backfill, pending_count as ocr_pending_count
+from .places import resolve as resolve_place
 from .screen import ScreenDetector
 
 
@@ -48,14 +49,11 @@ def _record(path: Path, kind: str, meta: MediaMeta, gaz: Gazetteer) -> dict:
     st = path.stat()
     if meta.taken_at is None:
         meta.taken_at, meta.time_source = file_mtime_dt(path), "mtime"
-    city = city_en = country = None
-    if meta.lat is not None and meta.lon is not None:
-        c, _ = gaz.nearest(meta.lat, meta.lon)
-        city, city_en, country = c.display, c.name_en, c.country
+    place = resolve_place(meta.lat, meta.lon, meta.place, gaz) if kind != "audio" else {}
     return dict(
         path=str(path.resolve()), kind=kind, file_key=_file_key(st), mtime=st.st_mtime, size=st.st_size,
         taken_at=meta.taken_at.isoformat(timespec="seconds"), time_source=meta.time_source,
-        lat=meta.lat, lon=meta.lon, city=city, city_en=city_en, country=country,
+        lat=meta.lat, lon=meta.lon, **place,
         width=meta.width, height=meta.height, duration=meta.duration, camera=meta.camera,
         title=meta.title, artist=meta.artist, album=meta.album,
     )

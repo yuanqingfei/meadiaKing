@@ -116,7 +116,9 @@ jobs:
               photos.mkdir(parents=True)
               home.mkdir(parents=True)
               Image.new("RGB", (320, 240), (40, 140, 220)).save(photos / "sky.jpg", quality=92)
-              Image.new("RGB", (240, 320), (30, 160, 80)).save(photos / "forest.jpg", quality=92)
+              exif = Image.Exif()
+              exif.get_ifd(0x8825).update({1: "N", 2: (31.0, 55.0, 38.28), 3: "E", 4: (119.0, 44.0, 57.44)})
+              Image.new("RGB", (240, 320), (30, 160, 80)).save(photos / "forest.jpg", quality=92, exif=exif)
 
               env = os.environ.copy()
               env["MEDIAKING_HOME"] = str(home)
@@ -189,6 +191,11 @@ jobs:
                   code, sres = req("POST", "/api/search", {"query": "风景照片"})
                   assert code == 200, sres
                   print("Search ok; total_matched=", sres.get("total_matched"))
+
+                  code, places = req("GET", "/api/places")
+                  assert [r["district"] for r in places["regions"]] in (["丹阳市"], []), places
+                  if totals.get("photos", 0) == 2:
+                      assert places["regions"], places
 
                   # The face models must load and run inside the package, too.
                   code, scan = req("POST", "/api/people/scan", {})

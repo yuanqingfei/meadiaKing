@@ -13,6 +13,7 @@ from . import config
 from .db import DB
 from .embed import get_embedder
 from .geo import Gazetteer
+from .places import index_names
 from .query import Query, parse_query, semantic_prompts
 
 # Naive epoch subtraction avoids Windows OSError from datetime.timestamp() on 1970-01 dates.
@@ -160,6 +161,7 @@ class Library:
             self._media_order = np.argsort(first)
         self.gaz = Gazetteer(config.DATA_DIR)
         self.points = list({(round(m["lat"], 2), round(m["lon"], 2)) for m in self.media if m["lat"] is not None})
+        self.place_names = index_names(self.media)
         self.countries = {m["country"] for m in self.media if m.get("country")}
         years = [m["taken_at"].year for m in self.media if m["taken_at"]]
         self.year_span = (min(years), max(years) + 1) if years else None
@@ -218,7 +220,7 @@ class Library:
         return {mid: (sc, t) for mid, sc, t, _ in self._media_scores_with_vec(qvec, ids, top_k)}
 
     def _filter_source(self, q: Query):
-        filtered = bool(q.kind or q.ranges or q.months or q.hours or q.weekdays or q.places or q.people)
+        filtered = bool(q.kind or q.ranges or q.months or q.hours or q.weekdays or q.places or q.local_places or q.people)
         source = self.audio if q.kind == "audio" else self.media
         lo, hi = 0, len(source)
         if q.ranges:
@@ -252,7 +254,7 @@ class Library:
                     collapse_bursts: bool = False, people: dict | None = None) -> SearchPage:
         """Paginated search with exact totals for filter-only queries and optional burst folding."""
         q = parse_query(text, self.gaz, now=now, known_points=self.points, year_span=self.year_span,
-                        known_countries=self.countries, people=people)
+                        known_countries=self.countries, people=people, place_names=self.place_names)
         offset = max(0, int(offset))
         limit = max(0, int(limit))
         filtered, source, lo, hi = self._filter_source(q)
@@ -355,7 +357,7 @@ class Library:
     def search(self, text: str, top_k: int = 20, min_score: float | None = None,
                now: datetime | None = None, people: dict | None = None) -> tuple[Query, list[Hit]]:
         q = parse_query(text, self.gaz, now=now, known_points=self.points, year_span=self.year_span,
-                        known_countries=self.countries, people=people)
+                        known_countries=self.countries, people=people, place_names=self.place_names)
         filtered, source, lo, hi = self._filter_source(q)
         cands = (source[i] for i in range(lo, hi) if q.match(source[i]))
         if not q.semantic:

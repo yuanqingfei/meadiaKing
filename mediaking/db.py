@@ -87,6 +87,10 @@ class DB:
         for col in ("title", "artist", "album"):
             if col not in cols:
                 self.conn.execute(f"ALTER TABLE media ADD COLUMN {col} TEXT")
+        # place_source stays NULL until an address was worked out (see mediaking.place_report.backfill).
+        for col in ("province", "district", "township", "village", "place_source"):
+            if col not in cols:
+                self.conn.execute(f"ALTER TABLE media ADD COLUMN {col} TEXT")
         if "file_key" not in cols:
             self.conn.execute("ALTER TABLE media ADD COLUMN file_key TEXT")
         self.conn.execute("CREATE INDEX IF NOT EXISTS idx_media_file_key ON media(file_key)")

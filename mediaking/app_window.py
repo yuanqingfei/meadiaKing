@@ -241,6 +241,7 @@ class DesktopWindowController:
         """Create the native pywebview window and enter its GUI loop on the main thread."""
         import webview
 
+        webview.settings["ALLOW_DOWNLOADS"] = True      # Excel export; asks where to save
         self._window = webview.create_window(
             self.title,
             self.url,

@@ -20,9 +20,10 @@ from pathlib import Path
 
 import psutil
 
-from . import config, ocr
+from . import config, ocr, place_report
 from .db import DB
 from .engine import MediaEngine
+from .places import COLUMNS, full_address, release_places
 from .search import search_confidence, search_confidence_for_page
 
 _BAD_FILENAME_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
@@ -35,6 +36,11 @@ def _sha256_file(path: Path) -> str:
         while chunk := f.read(256 * 1024):
             h.update(chunk)
     return h.hexdigest()
+
+
+def _place_fields(rec) -> dict:
+    return {"district": rec.get("district"), "address": full_address({k: rec.get(k) for k in COLUMNS}),
+            "place_near": rec.get("place_source") == "near"}
 
 
 class ServiceError(Exception):
@@ -333,6 +339,7 @@ class MediaService:
                 "kind": rec["kind"],
                 "taken_at": rec["taken_at"].isoformat(timespec="seconds") if rec.get("taken_at") else None,
                 "city": rec.get("city"),
+                **_place_fields(rec),
                 "country": rec.get("country"),
                 "width": rec.get("width"),
                 "height": rec.get("height"),
@@ -358,6 +365,7 @@ class MediaService:
                         "taken_at": m.rec["taken_at"].isoformat(timespec="seconds")
                         if m.rec.get("taken_at") else None,
                         "city": m.rec.get("city"),
+                        **_place_fields(m.rec),
                         "country": m.rec.get("country"),
                         "width": m.rec.get("width"),
                         "height": m.rec.get("height"),
@@ -447,6 +455,20 @@ class MediaService:
         self.engine.people.enable()
         with self._lock:
             return self._enqueue("faces", [], resume=True)
+
+    def fill_places(self) -> dict | None:
+        """Work out addresses for media indexed by an older version (no-op when nothing is pending)."""
+        if not self.engine.db_path.exists():
+            return None
+        db = DB(self.engine.db_path)
+        try:
+            pending = place_report.pending_count(db)
+        finally:
+            db.conn.close()
+        if not pending:
+            return None
+        with self._lock:
+            return self._enqueue("places", [])
 
     def clear_faces(self) -> dict:
         with self._lock:
@@ -657,6 +679,11 @@ class MediaService:
                 result = self.engine.index(job.folders, model_name=job.model, progress=on_progress,
                                            checkpoint=checkpoint, defer_ocr=True,
                                            min_file_age=job.min_file_age)
+            elif job.kind == "places":
+                try:
+                    result = place_report.backfill(self.engine.db_path, on_progress, checkpoint)
+                finally:
+                    self.engine.invalidate()
             elif job.kind == "faces":
                 result = self.engine.people.scan(progress=on_progress, checkpoint=checkpoint)
             db = DB(self.engine.db_path)
@@ -678,6 +705,8 @@ class MediaService:
             traceback.print_exc()
             error = f"{type(exc).__name__}: {exc}"
 
+        if job.kind in ("index", "places"):
+            release_places()
         with self._lock:
             self._active_job_id = None
             if error:
@@ -775,6 +804,8 @@ class MediaService:
                 text = f"正在识别文字 {p.get('done', 0)}/{p.get('total', 0)}"
             elif stage == "faces":
                 text = f"正在识别人物 {p.get('done', 0)}/{p.get('total', 0)}"
+            elif stage == "places":
+                text = f"正在整理照片地点 {p.get('done', 0)}/{p.get('total', 0)}"
             elif stage == "face_model":
                 text = "正在下载人脸模型…"
             elif stage == "scanning":

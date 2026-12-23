@@ -23,6 +23,7 @@
         <button class="btn btn-ghost" id="uploadBtn" type="button" title="从手机或本机上传照片、视频、音频并自动建立索引">上传媒体</button>
         <input id="uploadInput" type="file" multiple accept="image/*,video/*,audio/*,.nef,.nrw,.cr3,.cr2,.crw,.raf,.dng,.raw,.arw,.srf,.sr2,.orf,.rw2,.rwl,.pef,.srw,.3fr,.iiq,.dcr,.kdc,.mrw,.erf,.heic,.heif,.avif,.tif,.tiff,.ac3" hidden>
         <button class="btn btn-ghost" id="openPeopleBtn" type="button">人物</button>
+        <button class="btn btn-ghost" id="openPlacesBtn" type="button">地点</button>
         <button class="btn btn-ghost" id="openIndexBtn" type="button">相册与索引</button>
         <button class="btn btn-quiet" id="logoutBtn" type="button" hidden>退出登录</button>
         <button class="btn btn-quiet" id="quitBtn" type="button" title="停止本地服务并退出">退出</button>
@@ -311,6 +312,30 @@
         <button class="btn btn-ghost btn-sm" id="personMoreBtn" type="button" hidden>加载更多</button>
       </div>
       <datalist id="peopleNames"></datalist>
+    </div>
+  </dialog>
+
+  <dialog id="placesDialog" class="dialog places-dialog" aria-labelledby="placesTitle">
+    <div class="dialog-inner">
+      <header class="dialog-head">
+        <div>
+          <h2 id="placesTitle">地点</h2>
+          <p id="placesLead" class="muted">正在统计…</p>
+        </div>
+        <button type="button" class="icon-btn" id="closePlacesBtn" aria-label="关闭">✕</button>
+      </header>
+      <div class="places-tabs" role="group" aria-label="查看方式">
+        <button type="button" class="chip active" data-places-tab="regions">按地区</button>
+        <button type="button" class="chip" data-places-tab="months">时间线</button>
+        <button type="button" class="chip" data-places-tab="folders">按文件夹</button>
+        <button type="button" class="chip" data-places-tab="rows">导出预览</button>
+      </div>
+      <div id="placesBody" class="places-body"></div>
+      <div class="places-foot">
+        <label class="search-toggle"><input type="checkbox" id="placesLocated" checked> 只导出有地点的照片和视频</label>
+        <a class="btn btn-primary" id="placesExport" href="/api/places/export.xlsx?located=1" download>确认并导出 Excel</a>
+      </div>
+      <p class="muted places-note">地址在本机离线得出，只读取、不修改照片。导出的表格包含精确坐标和文件路径，分享前请留意。行政区划：© OpenStreetMap contributors, Overture Maps Foundation（ODbL）；其他地区：GeoNames（CC BY 4.0）。</p>
     </div>
   </dialog>
 
