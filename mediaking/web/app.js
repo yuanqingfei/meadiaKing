@@ -1158,12 +1158,15 @@
   }
 
   async function quitApp() {
-    const note = state.job && ACTIVE_STATES.has(state.job.state)
-      ? "退出 MediaKing？正在进行的索引会被中断，下次启动后可继续未完成的任务。"
-      : "退出 MediaKing？";
+    const active = state.job && ACTIVE_STATES.has(state.job.state);
+    const note = active
+      ? "后台正在建立索引！直接关闭窗口或浏览器不会中断索引。\n\n确定要强制停止 MediaKing 后台服务吗？（下次启动可继续未完成的任务）"
+      : (state.resident
+        ? "确定要彻底退出 MediaKing 后台服务吗？（退出后手机远程访问和定时增量索引也会停止）"
+        : "退出 MediaKing？");
     if (!window.confirm(note)) return;
     try {
-      await postJson("/api/shutdown", { confirm: true });
+      await postJson("/api/shutdown", { confirm: true, force: Boolean(active) });
       $id("exitScreen").hidden = false;
     } catch (err) {
       showToast(err.message || String(err), true);
@@ -1441,6 +1444,11 @@
       if (health && health.remote) {
         $id("quitBtn").hidden = true;
         $id("localBadgeText").textContent = "私有直连 · 本机存储";
+      }
+      if (health && health.resident) {
+        state.resident = true;
+        $id("quitBtn").textContent = "退出后台";
+        $id("quitBtn").title = "彻底停止后台驻留服务（平时直接关闭窗口即可在后台继续索引）";
       }
       if (health && health.auth_required) {
         $id("logoutBtn").hidden = false;

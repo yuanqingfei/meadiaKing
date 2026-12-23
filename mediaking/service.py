@@ -706,3 +706,50 @@ class MediaService:
                 return jobs[0]
             last = next(reversed(self._jobs.values()), None)
             return last.to_dict() if last else None
+
+    def has_active_job(self) -> bool:
+        """True when an indexing, OCR, or face scan job is queued or actively running."""
+        with self._lock:
+            return any(j.state in ("running", "queued", "pausing") for j in self._jobs.values())
+
+    def active_status_summary(self) -> dict:
+        """Compact JSON-safe summary for tray tooltip, menu, and close-protection dialogs."""
+        with self._lock:
+            job = None
+            if self._active_job_id and self._active_job_id in self._jobs:
+                job = self._jobs[self._active_job_id]
+            if job is None:
+                job = next((j for j in self._jobs.values() if j.state not in _TERMINAL), None)
+            if job is None:
+                return {"active": False, "paused": False, "job_id": None, "state": "idle", "text": "后台运行中"}
+            p = job.progress or {}
+            stage = p.get("stage")
+            if job.state == "paused":
+                text = "任务已暂停（可继续）"
+            elif job.state == "queued":
+                text = "排队等待索引…"
+            elif job.state == "pausing":
+                text = "正在暂停…"
+            elif job.state == "cancelling":
+                text = "正在取消…"
+            elif stage == "photos":
+                text = f"正在索引照片 {p.get('done', 0)}/{p.get('total', 0)}"
+            elif stage == "videos":
+                text = f"正在索引视频 {p.get('done', 0)}/{p.get('total', 0)}"
+            elif stage == "audio":
+                text = f"正在索引音频 {p.get('done', 0)}/{p.get('total', 0)}"
+            elif stage == "ocr":
+                text = f"正在识别文字 {p.get('done', 0)}/{p.get('total', 0)}"
+            elif stage == "faces":
+                text = f"正在识别人物 {p.get('done', 0)}/{p.get('total', 0)}"
+            elif stage == "scanning":
+                text = f"正在扫描文件 ({p.get('scanned', 0)})"
+            else:
+                text = "后台索引进行中…"
+            return {
+                "active": job.state in ("running", "queued", "pausing"),
+                "paused": job.state == "paused",
+                "job_id": job.id,
+                "state": job.state,
+                "text": text,
+            }

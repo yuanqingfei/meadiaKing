@@ -156,7 +156,7 @@ def cmd_serve(args):
         serve_app(
             db_path=args.db, port=args.port, open_browser=args.open,
             host=args.host, password=args.password, allow_no_auth=args.allow_no_auth,
-            auto_index_minutes=args.auto_index_minutes,
+            auto_index_minutes=args.auto_index_minutes, tray=args.tray,
         )
     except ValueError as exc:
         sys.exit(str(exc))
@@ -230,6 +230,7 @@ def main(argv=None):
     s.add_argument("--auto-index-minutes", type=int, default=None,
                    help="periodically scan indexed folders every N minutes (0 disables)")
     s.add_argument("--open", action="store_true", help="open the local URL in the default browser")
+    s.add_argument("--tray", action="store_true", help="run with a background resident system tray icon")
     s.set_defaults(func=cmd_serve)
 
     args = p.parse_args(argv)

@@ -272,7 +272,7 @@ class MediaKingRequestHandler(BaseHTTPRequestHandler):
                 "/api/login", "/api/logout", "/api/upload",
                 "/api/search", "/api/search-text", "/api/index", "/api/ocr",
                 "/api/jobs/control", "/api/settings/auto-index",
-                "/api/fs/pick-native", "/api/shutdown",
+                "/api/fs/pick-native", "/api/ui/open", "/api/shutdown",
             )
             if path not in routes:
                 raise ServiceError("not_found", "接口不存在", 404)
@@ -285,6 +285,16 @@ class MediaKingRequestHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/login":
                 self._handle_login(self._read_json())
+                return
+
+            if path == "/api/ui/open":
+                if not self._is_loopback_client():
+                    raise ServiceError("forbidden", "仅允许本机唤醒桌面界面", 403)
+                _ = self._read_json()
+                cb = getattr(self.server, "on_open_ui", None)
+                if callable(cb):
+                    threading.Thread(target=cb, daemon=True).start()
+                self._send_json(200, {"ok": True})
                 return
 
             self._require_auth()
@@ -327,9 +337,19 @@ class MediaKingRequestHandler(BaseHTTPRequestHandler):
             else:  # /api/shutdown — lets the local windowed app be stopped from its own UI
                 if not self._is_loopback_client():
                     raise ServiceError("forbidden_remote_shutdown", "远程连接时不允许关闭主机服务", 403)
+                if service.has_active_job() and not body.get("force"):
+                    raise ServiceError(
+                        "job_in_progress",
+                        "后台正在建立索引，已防止误关闭。请先暂停任务，或在确认后强制退出后台服务。",
+                        409,
+                    )
                 self._send_json(200, {"ok": True, "message": "MediaKing 已退出，可以关闭此页面。"})
                 self.close_connection = True
-                threading.Timer(0.08, self.server.shutdown).start()
+                quit_cb = getattr(self.server, "on_quit_request", None)
+                if callable(quit_cb):
+                    threading.Timer(0.08, quit_cb).start()
+                else:
+                    threading.Timer(0.08, self.server.shutdown).start()
         except ServiceError as exc:
             self._safe_error(exc.status, exc.code, exc.message)
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
@@ -357,6 +377,8 @@ class MediaKingRequestHandler(BaseHTTPRequestHandler):
                 "auth_required": self.server.auth_enabled,
                 "authenticated": self._is_authenticated(),
                 "remote": not self._is_loopback_client(),
+                "resident": bool(getattr(self.server, "resident_mode", False)),
+                "active_job": service.has_active_job(),
             })
         elif path == "/api/stats":
             self._require_auth()
@@ -521,6 +543,9 @@ class MediaKingHTTPServer(ThreadingHTTPServer):
         self.hostname = socket.gethostname().lower()
         self._auth_lock = threading.Lock()
         self._login_failures: dict[str, list[float]] = {}
+        self.resident_mode = False
+        self.on_open_ui = None
+        self.on_quit_request = None
         super().__init__(address, handler)
 
     def server_close(self):
@@ -569,8 +594,10 @@ def serve_app(*, db_path: str | Path | None = None, port: int = 8765,
               open_browser: bool = False, model_name: str | None = None,
               host: str = "127.0.0.1", password: str | None = None,
               allow_no_auth: bool = False, allowed_hosts: Iterable[str] = (),
-              auto_index_minutes: int | None = None) -> int:
-    """Run the local/private-network Web App until Ctrl+C."""
+              auto_index_minutes: int | None = None, tray: bool = False) -> int:
+    """Run the local/private-network Web App until Ctrl+C or tray quit."""
+    from .tray import SingleInstanceFile, TrayController
+
     server = create_server(
         db_path=db_path, model_name=model_name, port=port, host=host,
         password=password, allow_no_auth=allow_no_auth, allowed_hosts=allowed_hosts,
@@ -594,12 +621,34 @@ def serve_app(*, db_path: str | Path | None = None, port: int = 8765,
         print(f"后台自动增量索引：每 {auto_mins} 分钟巡检一次", flush=True)
     else:
         print("后台自动增量索引：已关闭（可在「相册与索引」中开启）", flush=True)
+
+    data_home = server.service.engine.db_path.parent
+    inst = SingleInstanceFile(data_home)
+    inst.write(actual_port, host)
+    server.on_open_ui = lambda: webbrowser.open(local_url)
+
+    tray_ctrl = None
+    if tray and TrayController.is_available():
+        server.resident_mode = True
+        tray_ctrl = TrayController(
+            server,
+            data_home=data_home,
+            open_ui=lambda: server.on_open_ui(),
+            request_quit=lambda: server.shutdown(),
+        )
+        server.on_quit_request = lambda: (server.shutdown(), tray_ctrl.stop())
+        if tray_ctrl.start_background():
+            print("系统托盘驻留已开启：关闭浏览器不会中断后台索引。", flush=True)
+
     if open_browser:
-        threading.Timer(0.4, lambda: webbrowser.open(local_url)).start()
+        threading.Timer(0.4, lambda: server.on_open_ui()).start()
     try:
         server.serve_forever(poll_interval=0.3)
     except KeyboardInterrupt:
         pass
     finally:
+        if tray_ctrl is not None:
+            tray_ctrl.stop()
+        inst.clear()
         server.server_close()
     return 0

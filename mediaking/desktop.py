@@ -152,6 +152,11 @@ def main(argv: list[str] | None = None) -> int:
     os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
     os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 
+    background = False
+    if args_list == ["--background"]:
+        background = True
+        args_list = []
+
     if args_list:
         _attach_console_or_log(data_home / "mediaking.log")
         _prepare_bundled_assets(app_dir, data_home)
@@ -162,6 +167,11 @@ def main(argv: list[str] | None = None) -> int:
 
     _redirect_streams(data_home / "mediaking.log")
     try:
+        from mediaking.tray import SingleInstanceFile
+
+        if not background and SingleInstanceFile.try_wake_existing(data_home):
+            print("[desktop] existing resident instance woken up", flush=True)
+            return 0
         _prepare_bundled_assets(app_dir, data_home)
         from mediaking import config  # imported after env vars are set
 
@@ -183,12 +193,14 @@ def main(argv: list[str] | None = None) -> int:
                 port = 0
         else:
             port = _pick_desktop_port(config.BIND_HOST, PREFERRED_PORT)
-        open_browser = os.environ.get("MEDIAKING_NO_BROWSER") != "1"
+        open_browser = (not background) and os.environ.get("MEDIAKING_NO_BROWSER") != "1"
+        use_tray = os.environ.get("MEDIAKING_NO_TRAY") != "1"
         auto_mins = config.AUTO_INDEX_MINUTES if "MEDIAKING_AUTO_INDEX_MINUTES" in os.environ else None
         serve_app(
             db_path=None, port=port, open_browser=open_browser,
             host=config.BIND_HOST, password=config.ACCESS_PASSWORD or None,
             allow_no_auth=config.ALLOW_NO_AUTH, auto_index_minutes=auto_mins,
+            tray=use_tray,
         )
         return 0
     except KeyboardInterrupt:

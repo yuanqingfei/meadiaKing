@@ -179,6 +179,7 @@ def pyinstaller(no_model: bool, backend: str) -> Path:
         "--collect-all", "imageio_ffmpeg",
         "--collect-all", "pillow_heif",
         "--collect-all", "rawpy",
+        "--collect-all", "pystray",
     ]
     if backend == "onnx":
         cmd.extend([
