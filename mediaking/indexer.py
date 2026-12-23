@@ -109,7 +109,7 @@ def _backfill_screen(db: DB, detector: ScreenDetector, checkpoint=lambda: None) 
     while True:
         checkpoint()
         rows = db.conn.execute(
-            "WITH batch AS (SELECT id FROM media WHERE id>? AND screen_score IS NULL "
+            "WITH batch AS (SELECT id FROM media WHERE id>? AND screen_score IS NULL AND screen_user IS NULL "
             "AND EXISTS (SELECT 1 FROM vectors WHERE media_id=media.id) ORDER BY id LIMIT 256) "
             "SELECT v.media_id, v.vec FROM batch JOIN vectors v ON v.media_id=batch.id "
             "ORDER BY v.media_id, v.t", (last,))
@@ -159,7 +159,7 @@ def restore_textless(db: DB, model_name: str, checkpoint: Callable[[], None] = l
     """
     rows = db.conn.execute(
         "SELECT m.id, m.path FROM media m JOIN ocr_text o ON o.media_id=m.id "
-        "WHERE m.is_screen=1 AND m.kind='photo' AND length(trim(o.text)) < 4 ORDER BY m.id").fetchall()
+        "WHERE m.is_screen=1 AND m.screen_user IS NULL AND m.kind='photo' AND length(trim(o.text)) < 4 ORDER BY m.id").fetchall()
     restored = 0
     for start in range(0, len(rows), 16):
         checkpoint()
@@ -180,6 +180,52 @@ def restore_textless(db: DB, model_name: str, checkpoint: Callable[[], None] = l
                                 (mid, np.asarray(vec, dtype=np.float32).tobytes()))
         restored += len(items)
     return restored
+
+
+def restore_media(db: DB, model_name: str, ids: list[int]) -> tuple[list[int], list[int]]:
+    """The user says these are normal photos or videos. Returns ``(restored, unreadable)`` ids."""
+    done, failed = [], []
+    for mid in ids:
+        row = db.conn.execute("SELECT path, kind, is_screen FROM media WHERE id=?", (mid,)).fetchone()
+        if row is None or row["kind"] not in ("photo", "video"):
+            failed.append(mid)
+            continue
+        vectors = None
+        if row["is_screen"]:                        # hidden media have no stored vector
+            path = Path(row["path"])
+            try:
+                if row["kind"] == "video":
+                    frames = extract_frames(path, read_video_meta(path).duration)
+                else:
+                    frames = [(0.0, load_image(path))]
+                if not frames:
+                    raise RuntimeError("no frames decoded")
+            except Exception as exc:  # noqa: BLE001 - moved away, drive not connected, damaged
+                print(f"  ! restore {path}: {exc}", flush=True)
+                failed.append(mid)
+                continue
+            vecs = _embed_frames(get_embedder(model_name), [im for _, im in frames])
+            vectors = [(mid, float(t), np.asarray(v, dtype=np.float32).tobytes())
+                       for (t, _), v in zip(frames, vecs, strict=True)]
+        with db.conn:
+            db.conn.execute("UPDATE media SET is_screen=0, screen_user=0 WHERE id=?", (mid,))
+            if vectors is not None:
+                db.conn.execute("DELETE FROM vectors WHERE media_id=?", (mid,))
+                db.conn.executemany("INSERT INTO vectors(media_id,t,vec) VALUES(?,?,?)", vectors)
+        done.append(mid)
+    return done, failed
+
+
+def hide_media(db: DB, ids: list[int]) -> list[int]:
+    """Undo ``restore_media``: treat these as screenshots/documents, whatever the filter says."""
+    done = []
+    with db.conn:
+        for mid in ids:
+            if db.conn.execute("UPDATE media SET is_screen=1, screen_user=1 WHERE id=? "
+                               "AND kind IN ('photo','video')", (mid,)).rowcount:
+                db.conn.execute("DELETE FROM vectors WHERE media_id=?", (mid,))
+                done.append(mid)
+    return done
 
 
 def index_folder(root: Path, db: DB, model_name: str = config.MODEL_NAME, batch_size: int = 32,
@@ -330,7 +376,7 @@ def index_folder(root: Path, db: DB, model_name: str = config.MODEL_NAME, batch_
     # Audio never receives a screen score. Only stored visual vectors can be rescored.
     unscored = db.conn.execute(
         "SELECT 1 FROM media m JOIN vectors v ON v.media_id=m.id "
-        "WHERE m.screen_score IS NULL LIMIT 1").fetchone()
+        "WHERE m.screen_score IS NULL AND m.screen_user IS NULL LIMIT 1").fetchone()
     ocr_pending = 0 if defer_ocr else ocr_pending_count(db)
     if not todo and not unscored and not ocr_pending:
         db.commit()
@@ -389,6 +435,8 @@ def index_folder(root: Path, db: DB, model_name: str = config.MODEL_NAME, batch_
             with db.conn:
                 for (rec, _), v, score, is_screen in zip(items, vecs, scores, blocked):
                     rec["screen_score"] = float(score)
+                    choice = db.screen_choice(rec["path"])
+                    is_screen = is_screen if choice is None else choice
                     rec["is_screen"] = int(bool(is_screen))
                     db.upsert_media(rec, [] if is_screen else [(0.0, v)])
                     stats["excluded_screen" if is_screen else "photos"] += 1
@@ -429,16 +477,18 @@ def index_folder(root: Path, db: DB, model_name: str = config.MODEL_NAME, batch_
             rec = _record(p, "video", meta, gaz)
             mean_vec = np.mean(vecs, axis=0)
             mean_vec = mean_vec / max(float(np.linalg.norm(mean_vec)), 1e-8)
-            scores, blocked = detector.evaluate(mean_vec)
+            scores, mask = detector.evaluate(mean_vec)
+            choice = db.screen_choice(rec["path"])
+            blocked = bool(mask[0]) if choice is None else bool(choice)
             rec["screen_score"] = float(scores[0])
-            rec["is_screen"] = int(bool(blocked[0]))
-            vectors = [] if blocked[0] else [(t, v) for (t, _), v in zip(frames, vecs)]
+            rec["is_screen"] = int(blocked)
+            vectors = [] if blocked else [(t, v) for (t, _), v in zip(frames, vecs)]
         except Exception as exc:
             skip(p, exc)
         else:
             with db.conn:
                 db.upsert_media(rec, vectors)
-            stats["excluded_screen" if blocked[0] else "videos"] += 1
+            stats["excluded_screen" if blocked else "videos"] += 1
         print(f"  videos {j}/{len(videos)}  ({time.time() - t0:.0f}s)", flush=True)
         emit({"stage": "videos", "done": j, "total": len(videos)})
 

@@ -69,6 +69,11 @@ def main() -> int:
 
                 time.sleep(2)
                 ImageGrab.grab().save(os.environ["SMOKE_SCREENSHOT"])
+            with urllib.request.urlopen(BASE + "/api/diagnostics.txt", timeout=30) as resp:
+                report = resp.read().decode("utf-8-sig")
+            print("=== diagnostics ===\n" + report)
+            assert health["version"] in report and "这部分读取失败" not in report
+            assert home not in report and Path(home).name not in report, "diagnostics leak a folder name"
             started = time.time()
             request("/api/shutdown", {})
             assert proc.wait(timeout=30) == 0

@@ -279,7 +279,7 @@ class MediaKingRequestHandler(BaseHTTPRequestHandler):
                 "/api/jobs/control", "/api/settings/auto-index", "/api/settings/remote",
                 "/api/fs/pick-native", "/api/ui/open", "/api/shutdown",
                 "/api/people/scan", "/api/people/update", "/api/people/merge", "/api/people/clear",
-                "/api/faces/assign",
+                "/api/faces/assign", "/api/excluded",
             )
             if path not in routes:
                 raise ServiceError("not_found", "接口不存在", 404)
@@ -340,6 +340,8 @@ class MediaKingRequestHandler(BaseHTTPRequestHandler):
             elif path == "/api/faces/assign":
                 self._send_json(200, service.engine.people.assign(
                     body.get("face_ids"), name=body.get("name"), ignore=bool(body.get("ignore"))))
+            elif path == "/api/excluded":
+                self._send_json(200, service.set_excluded(body.get("ids"), body.get("hidden") is True))
             elif path == "/api/jobs/control":
                 job = service.control_job(body.get("id"), body.get("action"))
                 self._send_json(200, {"job": job})
@@ -476,6 +478,11 @@ class MediaKingRequestHandler(BaseHTTPRequestHandler):
         elif path == "/api/places/export.xlsx":
             self._require_auth()
             self._serve_places_export(located_only=(qs.get("located") or ["0"])[0] == "1")
+        elif path == "/api/excluded":
+            self._require_auth()
+            self._send_json(200, service.excluded(
+                qs.get("view", ["hidden"])[0], self._int_query(qs, "offset", 0, 0, 10**9),
+                self._int_query(qs, "limit", 60, 1, 200)))
         elif path == "/api/diagnostics.txt":
             self._require_auth()
             name = f"MediaKing诊断_{time.strftime('%Y%m%d_%H%M')}.txt"

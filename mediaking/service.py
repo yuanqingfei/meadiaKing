@@ -23,7 +23,7 @@ import psutil
 from . import config, ocr, place_report
 from .db import DB
 from .engine import MediaEngine
-from .indexer import restore_textless
+from .indexer import hide_media, restore_media, restore_textless
 from .places import COLUMNS, full_address, release_places
 from .search import search_confidence, search_confidence_for_page
 
@@ -489,6 +489,47 @@ class MediaService:
         self.engine.people.enable()
         with self._lock:
             return self._enqueue("faces", [], resume=True)
+
+    def excluded(self, view: str = "hidden", offset: int = 0, limit: int = 60) -> dict:
+        """Media kept out of normal search, the likeliest mistakes first; or what the user put back."""
+        where = {"hidden": "m.is_screen=1", "restored": "m.is_screen=0 AND m.screen_user=0"}.get(view)
+        if where is None:
+            raise ServiceError("invalid_view", "未知的查看方式", 400)
+        db = DB(self.engine.db_path)
+        try:
+            total = db.conn.execute(f"SELECT count(*) FROM media m WHERE {where}").fetchone()[0]
+            rows = db.conn.execute(
+                "SELECT m.*, o.text AS ocr FROM media m LEFT JOIN ocr_text o ON o.media_id=m.id "
+                f"WHERE {where} ORDER BY m.screen_score, m.id LIMIT ? OFFSET ?", (limit, offset)).fetchall()
+        finally:
+            db.conn.close()
+        items = []
+        for row in map(dict, rows):
+            text = " ".join((row["ocr"] or "").split())
+            items.append({"id": row["id"], "name": Path(row["path"]).name, "kind": row["kind"],
+                          "taken_at": row["taken_at"], "city": row["city"], "score": None, "best_t": None,
+                          "text": text[:80], **_place_fields(row)})
+        return {"view": view, "total": total, "offset": offset, "items": items}
+
+    def set_excluded(self, ids, hidden: bool) -> dict:
+        """Put media back into normal search, or take them out again. Small batches: the UI waits."""
+        if (not isinstance(ids, list) or not 1 <= len(ids) <= 16
+                or not all(isinstance(i, int) and not isinstance(i, bool) for i in ids)):
+            raise ServiceError("invalid_ids", "每次请选择 1–16 张", 400)
+        db = DB(self.engine.db_path)
+        try:
+            if hidden:
+                done, failed = hide_media(db, ids), []
+            else:
+                done, failed = restore_media(db, db.get_kv("model") or self.model_name or config.MODEL_NAME, ids)
+        finally:
+            db.conn.close()
+        if done:
+            self.engine.invalidate()
+        if done and not hidden and self.engine.people.wants_scan():
+            with self._lock:
+                self._enqueue("faces", [])
+        return {"done": done, "failed": failed}
 
     def fill_places(self) -> dict | None:
         """Work out addresses for media indexed by an older version (no-op when nothing is pending)."""

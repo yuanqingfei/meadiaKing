@@ -133,6 +133,11 @@ def _index_section(db_path: Path) -> list[str]:
             f"文字识别已处理 {one('SELECT count(*) FROM ocr_text')}；人脸 {one('SELECT count(*) FROM faces')}；"
             f"人物识别{'已开启' if db.get_kv('faces_enabled') == '1' else '未开启'}",
         ]
+        fixed = [r[0] for r in rows("SELECT screen_score FROM media WHERE screen_user=0 AND screen_score IS NOT NULL "
+                                    "ORDER BY screen_score")]
+        if fixed:                       # labelled examples for tuning the filter: scores only
+            shown = fixed[::max(1, len(fixed) // 100)]
+            out.append(f"用户放回普通搜索 {len(fixed)} 张，过滤分数：" + " ".join(f"{s:.4f}" for s in shown))
         return out
     finally:
         db.conn.close()
@@ -188,7 +193,7 @@ def build(service, *, log_path: Path | None = None) -> str:
     def skipped():
         counts: Counter = Counter()
         for line in log:
-            m = re.match(r"\s*! (skip|faces) (.*)", line)
+            m = re.match(r"\s*! (skip|faces|restore) (.*)", line)
             if m:
                 ext = _MEDIA.search(m[2])
                 counts[(m[1], "." + ext[1].lower() if ext else "其他", redact(m[2]).split(": ", 1)[-1])] += 1
@@ -196,7 +201,7 @@ def build(service, *, log_path: Path | None = None) -> str:
         merged: Counter = Counter()
         for (kind, ext, error), n in counts.items():
             merged[(kind, ext, re.sub(r"<(文件|路径)\d+", r"<\1", error)[:160])] += n
-        return [f"{n} 次 {ext}（{'索引' if kind == 'skip' else '人脸'}）：{error}"
+        return [f"{n} 次 {ext}（{ {'skip': '索引', 'faces': '人脸', 'restore': '放回搜索'}[kind] }）：{error}"
                 for (kind, ext, error), n in merged.most_common(30)] or ["无"]
 
     section("程序与电脑", system)

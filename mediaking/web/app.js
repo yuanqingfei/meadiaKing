@@ -50,6 +50,7 @@
     person: null,
     personHits: [],
     personPicked: new Set(),
+    excluded: { view: "hidden", total: 0, hits: [], picked: new Set(), busy: false },
     resident: false,
   };
 
@@ -193,11 +194,11 @@
     renderAutoIndex(stats.auto_index);
     const excluded = Number(stats.excluded_screen || 0);
     const excludedNote = $id("excludedNote");
-    if (excluded > 0) {
+    if (excluded > 0 || stats.restored_by_user > 0) {
       excludedNote.hidden = false;
-      let note = `已自动排除 ${excluded} 张屏幕/文档照片（不参与搜索和回忆）。`;
+      let note = `已自动隔离 ${excluded} 张截图/文档照片（不参与搜索和回忆）。`;
       if (stats.ocr_with_text) note += ` 其中 ${stats.ocr_with_text} 张已识别出图片文字，可勾选“也搜图片文字”。`;
-      excludedNote.textContent = note;
+      $id("excludedText").textContent = note;
     } else {
       excludedNote.hidden = true;
     }
@@ -547,6 +548,7 @@
   // ---------------------------------------------------------------- gallery
   function galleryItems(source) {
     if (source === "person") return state.personHits;
+    if (source === "excluded") return state.excluded.hits;
     return source === "ocr" ? state.ocrHits : state.searchHits;
   }
 
@@ -611,7 +613,7 @@
     $id("galleryOriginal").textContent = isVideo ? "打开原视频" : (isAudio ? "打开音频" : "打开原图");
     $id("galleryPrev").disabled = items.length < 2;
     $id("galleryNext").disabled = items.length < 2;
-    $id("gallerySource").textContent = { ocr: "图片文字匹配", person: "人物照片" }[state.gallery.source] || "搜索结果";
+    $id("gallerySource").textContent = { ocr: "图片文字匹配", person: "人物照片", excluded: "被隔离的图片" }[state.gallery.source] || "搜索结果";
     renderGalleryFaces(hit);
 
     const media = $id("galleryMedia");
@@ -1867,6 +1869,138 @@
     $id("placesExport").addEventListener("click", () => showToast("正在生成 Excel，照片很多时需要稍等。"));
   }
 
+  // ---------------------------------------------------------------- hidden screenshots / documents
+  function updateExcluded(status = null) {
+    const ex = state.excluded;
+    const hidden = ex.view === "hidden";
+    document.querySelectorAll("[data-excluded-view]").forEach((b) => {
+      b.classList.toggle("active", b.dataset.excludedView === ex.view);
+      b.setAttribute("aria-pressed", String(b.dataset.excludedView === ex.view));
+      b.disabled = ex.busy;
+    });
+    const apply = $id("excludedApplyBtn");
+    apply.disabled = ex.busy || !ex.picked.size;
+    apply.textContent = (hidden ? "放回普通搜索" : "重新隔离") + (ex.picked.size ? `（${ex.picked.size}）` : "");
+    $id("excludedAllBtn").disabled = ex.busy || !ex.hits.length;
+    $id("moreExcludedBtn").hidden = ex.hits.length >= ex.total;
+    $id("moreExcludedBtn").disabled = ex.busy;
+    $id("excludedStatus").textContent = status !== null ? status
+      : (ex.total ? `共 ${ex.total.toLocaleString()} 张，已显示 ${ex.hits.length}` : (hidden ? "没有被隔离的图片" : "还没有放回过图片"));
+  }
+
+  function excludedTile(hit) {
+    const ex = state.excluded;
+    const tile = document.createElement("div");
+    tile.className = "person-tile";
+    tile.dataset.id = hit.id;
+    const open = document.createElement("button");
+    open.type = "button";
+    open.className = "person-open";
+    open.title = `${hit.name} · ${fmtDateTime(hit.taken_at)}`;
+    open.setAttribute("aria-label", `查看 ${hit.name}`);
+    const img = document.createElement("img");
+    img.loading = "lazy";
+    img.alt = "";
+    img.src = `/api/thumb/${hit.id}?size=320`;
+    open.appendChild(img);
+    open.addEventListener("click", () => openGallery("excluded", ex.hits.indexOf(hit)));
+    const pick = document.createElement("input");
+    pick.type = "checkbox";
+    pick.checked = ex.picked.has(hit.id);
+    pick.setAttribute("aria-label", `选择 ${hit.name}`);
+    pick.addEventListener("change", () => {
+      if (pick.checked) ex.picked.add(hit.id);
+      else ex.picked.delete(hit.id);
+      updateExcluded();
+    });
+    const text = document.createElement("p");
+    text.className = "excluded-text";
+    text.textContent = hit.text ? `文字：${hit.text}` : hit.name;
+    text.title = hit.text || hit.name;
+    tile.append(open, pick, text);
+    return tile;
+  }
+
+  async function loadExcluded(view, reset) {
+    const ex = state.excluded;
+    if (ex.busy) return;
+    if (reset) {
+      Object.assign(ex, { view, total: 0, hits: [] });
+      ex.picked.clear();
+      $id("excludedGrid").replaceChildren();
+    }
+    ex.busy = true;
+    updateExcluded("正在读取…");
+    let status = null;
+    try {
+      const data = await requestJson(`/api/excluded?view=${ex.view}&offset=${ex.hits.length}`);
+      ex.total = data.total;
+      ex.hits.push(...data.items);
+      $id("excludedGrid").append(...data.items.map(excludedTile));
+    } catch (err) {
+      status = err.message;
+    }
+    ex.busy = false;
+    updateExcluded(status);
+  }
+
+  async function applyExcluded() {
+    const ex = state.excluded;
+    const ids = [...ex.picked];
+    if (ex.busy || !ids.length) return;
+    ex.busy = true;
+    const hide = ex.view === "restored";
+    let done = 0;
+    let failed = 0;
+    let error = "";
+    try {
+      // Small steps: each photo is read again, and the user can see it moving.
+      for (let i = 0; i < ids.length; i += 4) {
+        updateExcluded(`正在处理 ${i} / ${ids.length}…`);
+        const result = await postJson("/api/excluded", { ids: ids.slice(i, i + 4), hidden: hide });
+        const gone = new Set(result.done);
+        ex.hits = ex.hits.filter((h) => !gone.has(h.id));
+        ex.total -= gone.size;
+        done += gone.size;
+        failed += result.failed.length;
+        gone.forEach((id) => {
+          ex.picked.delete(id);
+          $id("excludedGrid").querySelector(`[data-id="${id}"]`)?.remove();
+        });
+      }
+    } catch (err) {
+      error = err.message;
+    }
+    ex.busy = false;
+    let status = `已${hide ? "重新隔离" : "放回普通搜索"} ${done} 张。`;
+    if (failed) status += ` ${failed} 张读不到原文件（可能已移走，或移动硬盘没有连接）。`;
+    if (error) status += ` ${error}`;
+    if (!ex.hits.length && ex.total > 0) await loadExcluded(ex.view, true);
+    updateExcluded(status);
+    refreshStats().catch(() => {});
+  }
+
+  function bindExcludedEvents() {
+    const dialog = $id("excludedDialog");
+    $id("openExcludedBtn").addEventListener("click", () => {
+      if (!dialog.open) dialog.showModal();
+      loadExcluded("hidden", true);
+    });
+    $id("closeExcludedBtn").addEventListener("click", () => dialog.close());
+    dialog.addEventListener("click", (ev) => { if (ev.target === dialog) dialog.close(); });
+    document.querySelectorAll("[data-excluded-view]").forEach((b) => {
+      b.addEventListener("click", () => loadExcluded(b.dataset.excludedView, true));
+    });
+    $id("moreExcludedBtn").addEventListener("click", () => loadExcluded(state.excluded.view, false));
+    $id("excludedApplyBtn").addEventListener("click", applyExcluded);
+    $id("excludedAllBtn").addEventListener("click", () => {
+      const ex = state.excluded;
+      ex.hits.forEach((h) => ex.picked.add(h.id));
+      $id("excludedGrid").querySelectorAll("input").forEach((box) => { box.checked = true; });
+      updateExcluded();
+    });
+  }
+
   // ---------------------------------------------------------------- events / startup
   function bindEvents() {
     $id("searchForm").addEventListener("submit", (ev) => {
@@ -1956,6 +2090,7 @@
     $id("quitBtn").addEventListener("click", quitApp);
     bindPeopleEvents();
     bindPlacesEvents();
+    bindExcludedEvents();
 
     const dialog = $id("indexDialog");
     dialog.addEventListener("click", (ev) => {

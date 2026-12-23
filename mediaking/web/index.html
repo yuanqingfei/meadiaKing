@@ -57,7 +57,10 @@
           <strong id="statModel" class="stat-small">—</strong>
         </div>
       </section>
-      <p id="excludedNote" class="excluded-note" hidden></p>
+      <p id="excludedNote" class="excluded-note" hidden>
+        <span id="excludedText"></span>
+        <button class="btn btn-ghost btn-sm" id="openExcludedBtn" type="button">查看并更正</button>
+      </p>
 
       <section class="search-card" id="searchCard" aria-label="搜索">
         <form id="searchForm" class="search-form" autocomplete="off">
@@ -320,6 +323,28 @@
     </div>
   </dialog>
 
+  <dialog id="excludedDialog" class="dialog people-dialog" aria-labelledby="excludedTitle">
+    <div class="dialog-inner">
+      <header class="dialog-head">
+        <div>
+          <h2 id="excludedTitle">被隔离的图片</h2>
+          <p class="muted">这些被当成截图或文档，不参与普通搜索。最可能误判的排在前面；如果有普通照片，勾选后放回即可，以后重新索引也不会再隔离。</p>
+        </div>
+        <button type="button" class="icon-btn" id="closeExcludedBtn" aria-label="关闭">✕</button>
+      </header>
+      <div class="places-tabs" role="group" aria-label="查看方式">
+        <button type="button" class="chip active" data-excluded-view="hidden">被隔离的</button>
+        <button type="button" class="chip" data-excluded-view="restored">我放回的</button>
+      </div>
+      <div class="person-tools">
+        <button class="btn btn-primary btn-sm" id="excludedApplyBtn" type="button" disabled>放回普通搜索</button>
+        <button class="btn btn-ghost btn-sm" id="excludedAllBtn" type="button">全选已显示的</button>
+        <span id="excludedStatus" class="muted" role="status"></span>
+      </div>
+      <div id="excludedGrid" class="person-media"></div>
+      <button class="btn btn-ghost btn-sm" id="moreExcludedBtn" type="button" hidden>显示更多</button>
+    </div>
+  </dialog>
   <dialog id="placesDialog" class="dialog places-dialog" aria-labelledby="placesTitle">
     <div class="dialog-inner">
       <header class="dialog-head">

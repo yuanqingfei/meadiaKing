@@ -1402,6 +1402,7 @@ progress::-moz-progress-bar { background: linear-gradient(90deg, var(--accent), 
 .face-chip .face-img { width: 40px; height: 40px; }
 .face-chip input { width: 116px; }
 
+.excluded-text { margin: 4px 2px 0; font-size: 11.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .diag-row { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
 .diag-row .btn { flex: 0 0 auto; text-decoration: none; }
 .diag-row span { flex: 1 1 260px; }

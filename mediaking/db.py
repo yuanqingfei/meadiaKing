@@ -87,6 +87,9 @@ class DB:
         for col in ("title", "artist", "album"):
             if col not in cols:
                 self.conn.execute(f"ALTER TABLE media ADD COLUMN {col} TEXT")
+        # What the user decided: 0 = a normal photo, 1 = a screenshot/document, NULL = the filter decides.
+        if "screen_user" not in cols:
+            self.conn.execute("ALTER TABLE media ADD COLUMN screen_user INTEGER")
         # place_source stays NULL until an address was worked out (see mediaking.place_report.backfill).
         for col in ("province", "district", "township", "village", "place_source"):
             if col not in cols:
@@ -110,8 +113,15 @@ class DB:
         return {r["path"]: (r["id"], r["mtime"], r["size"], r["screen_score"], r["file_key"])
                 for r in self.conn.execute("SELECT id,path,mtime,size,screen_score,file_key FROM media")}
 
+    def screen_choice(self, path: str) -> int | None:
+        row = self.conn.execute("SELECT screen_user FROM media WHERE path=?", (path,)).fetchone()
+        return row[0] if row else None
+
     def upsert_media(self, rec: dict, vectors: list[tuple[float, np.ndarray]]) -> int:
         cur = self.conn.cursor()
+        choice = self.screen_choice(rec["path"])
+        if choice is not None:                      # survives editing or re-reading the file
+            rec = {**rec, "screen_user": choice}
         cur.execute("DELETE FROM media WHERE path=?", (rec["path"],))
         cols = list(rec.keys()) + ["indexed_at"]
         vals = list(rec.values()) + [datetime.now().isoformat(timespec="seconds")]
