@@ -30,6 +30,13 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Release tag must match the version in the code
+        shell: pwsh
+        env:
+          PYTHONUTF8: "1"
+          RELEASE_TAG: ${{ inputs.release_tag || (startsWith(github.ref, 'refs/tags/v') && github.ref_name) || '' }}
+        run: python scripts/check_release.py "$env:RELEASE_TAG"
+
       - name: Export ONNX FP16-weight model and verify parity (.venv-export)
         shell: pwsh
         run: |
@@ -295,28 +302,37 @@ jobs:
           if (-not $tag) { $tag = $env:GITHUB_REF_NAME }
           $releases = gh api "repos/${{ github.repository }}/releases" | ConvertFrom-Json
           $existing = $releases | Where-Object { $_.tag_name -eq $tag } | Select-Object -First 1
-          if (-not $existing -or $existing.draft) {
-            $notesFile = "docs/releases/$tag.md"
-            if (Test-Path $notesFile) {
-              $setup = Get-ChildItem "dist\MediaKing-*-win-x64-setup.exe" | Select-Object -First 1
-              $notes = [IO.File]::ReadAllText((Resolve-Path $notesFile))
-              $notes = $notes.Replace("{{FILE}}", $setup.Name)
-              $notes = $notes.Replace("{{MIB}}", [string][math]::Round($setup.Length / 1MB, 1))
-              $notes = $notes.Replace("{{BYTES}}", $setup.Length.ToString("N0", [cultureinfo]::InvariantCulture))
-              $notes = $notes.Replace("{{SHA256}}", (Get-FileHash $setup.FullName -Algorithm SHA256).Hash.ToLower())
-            } else {
-              $notes = "Uploading Windows installer..."
-            }
-            [IO.File]::WriteAllText("$PWD\notes.md", $notes)
-            # Stays a draft until a person has tried the installer and publishes it.
-            if ($existing) {
-              gh release edit "$tag" --notes-file notes.md
-            } else {
-              gh release create "$tag" --draft --target "$env:GITHUB_SHA" --title "MediaKing $tag" --notes-file notes.md
-            }
+          if ($existing -and -not $existing.draft) {
+            # People may already have downloaded it and compared the checksum in its notes.
+            throw "$tag is already published. Release a new version instead of replacing its files."
+          }
+          $notesFile = "docs/releases/$tag.md"
+          if (Test-Path $notesFile) {
+            $setup = Get-ChildItem "dist\MediaKing-*-win-x64-setup.exe" | Select-Object -First 1
+            $notes = [IO.File]::ReadAllText((Resolve-Path $notesFile))
+            $notes = $notes.Replace("{{FILE}}", $setup.Name)
+            $notes = $notes.Replace("{{MIB}}", [string][math]::Round($setup.Length / 1MB, 1))
+            $notes = $notes.Replace("{{BYTES}}", $setup.Length.ToString("N0", [cultureinfo]::InvariantCulture))
+            $notes = $notes.Replace("{{SHA256}}", (Get-FileHash $setup.FullName -Algorithm SHA256).Hash.ToLower())
+          } else {
+            $notes = "Uploading Windows installer..."
+          }
+          [IO.File]::WriteAllText("$PWD\notes.md", $notes)
+          # Stays a draft until a person has tried the installer and publishes it.
+          if ($existing) {
+            gh release edit "$tag" --notes-file notes.md
+          } else {
+            gh release create "$tag" --draft --target "$env:GITHUB_SHA" --title "MediaKing $tag" --notes-file notes.md
           }
           foreach ($file in Get-ChildItem "dist\MediaKing-*-win-x64-setup.exe*") {
             gh release upload "$tag" $file.FullName --clobber
+          }
+          # A rebuilt draft must not keep an installer of another version.
+          $keep = (Get-ChildItem "dist\MediaKing-*-win-x64-setup.exe*").Name
+          foreach ($asset in (gh release view "$tag" --json assets | ConvertFrom-Json).assets) {
+            if ($asset.name -like "MediaKing-*-win-x64-setup.exe*" -and $keep -notcontains $asset.name) {
+              gh release delete-asset "$tag" $asset.name --yes
+            }
           }
 
   macos-intel:

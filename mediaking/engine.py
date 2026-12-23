@@ -92,6 +92,8 @@ class MediaEngine:
             total = sum(kinds.values())
             excluded_screen = conn.execute(
                 "SELECT COUNT(*) FROM media WHERE COALESCE(is_screen, 0)=1").fetchone()[0]
+            restored_by_user = conn.execute(
+                "SELECT COUNT(*) FROM media WHERE screen_user=0 AND is_screen=0").fetchone()[0]
             geo = conn.execute(
                 f"SELECT COUNT(*) FROM media WHERE lat IS NOT NULL AND {visible}").fetchone()[0]
             vectors = conn.execute("SELECT COUNT(*) FROM vectors").fetchone()[0]
@@ -117,6 +119,7 @@ class MediaEngine:
                 "videos": kinds.get("video", 0),
                 "audios": kinds.get("audio", 0),
                 "excluded_screen": excluded_screen,
+                "restored_by_user": restored_by_user,
                 "ocr_available": ocr_available(),
                 "ocr_indexed": ocr_indexed,
                 "ocr_with_text": ocr_with_text,

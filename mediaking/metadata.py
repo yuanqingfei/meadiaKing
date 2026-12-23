@@ -34,6 +34,7 @@ class MediaMeta:
     time_source: str = "none"  # exif | video | mtime | none
     lat: float | None = None
     lon: float | None = None
+    alt: float | None = None  # metres above sea level, as written by the camera or phone
     width: int | None = None
     height: int | None = None
     duration: float | None = None
@@ -73,6 +74,19 @@ def _dms_to_deg(dms, ref) -> float | None:
     if str(ref).strip().upper() in ("S", "W"):
         deg = -deg
     return deg
+
+
+def _altitude(value, ref=0) -> float | None:
+    """GPSAltitude / GPSAltitudeRef in metres; below sea level is negative."""
+    try:
+        alt = float(value)
+    except (TypeError, ValueError, ZeroDivisionError):
+        return None
+    if isinstance(ref, (bytes, bytearray)):
+        ref = ref[0] if ref else 0
+    if str(ref).strip() in ("1", "3"):              # 2 / 3: Exif 3.0, relative to the ellipsoid
+        alt = -abs(alt)
+    return round(alt, 1) if -500 < alt < 100_000 else None      # also drops nan
 
 
 _IPTC_PLACE = {(2, 101): "country", (2, 95): "province", (2, 90): "city", (2, 92): "village"}
@@ -144,6 +158,7 @@ def read_image_meta(path: Path) -> MediaMeta:
             lon = _dms_to_deg(gps.get(4), gps.get(3))
             if lat is not None and lon is not None and not (lat == 0 and lon == 0):
                 meta.lat, meta.lon = lat, lon
+                meta.alt = _altitude(gps.get(6), gps.get(5))
         cam = " ".join(str(exif.get(t, "")).strip("\x00 ") for t in (271, 272)).strip()
         meta.camera = cam or None
     return meta
@@ -179,7 +194,7 @@ def load_image(path: Path, max_side: int = 512) -> Image.Image:
         return im.copy()
 
 
-_ISO6709 = re.compile(r"([+-]\d+(?:\.\d+)?)([+-]\d+(?:\.\d+)?)")
+_ISO6709 = re.compile(r"([+-]\d+(?:\.\d+)?)([+-]\d+(?:\.\d+)?)([+-]\d+(?:\.\d+)?)?")
 
 
 # ---------------------------------------------------------------- ffmpeg tools
@@ -323,6 +338,7 @@ def _apply_video_probe(meta: MediaMeta, info: dict) -> MediaMeta:
         m = _ISO6709.search(str(loc))
         if m:
             meta.lat, meta.lon = float(m.group(1)), float(m.group(2))
+            meta.alt = _altitude(m.group(3))
     meta.camera = tags.get("com.apple.quicktime.model") or tags.get("model")
     meta.title = tags.get("title") or None
     meta.artist = tags.get("artist") or tags.get("album_artist") or None

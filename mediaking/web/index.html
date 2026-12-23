@@ -57,7 +57,10 @@
           <strong id="statModel" class="stat-small">—</strong>
         </div>
       </section>
-      <p id="excludedNote" class="excluded-note" hidden></p>
+      <p id="excludedNote" class="excluded-note" hidden>
+        <span id="excludedText"></span>
+        <button class="btn btn-ghost btn-sm" id="openExcludedBtn" type="button">查看并更正</button>
+      </p>
 
       <section class="search-card" id="searchCard" aria-label="搜索">
         <form id="searchForm" class="search-form" autocomplete="off">
@@ -231,6 +234,10 @@
 
       <div class="dialog-note">
         <p>索引只把元数据与向量写入本机 SQLite：<code id="dbInfo">—</code></p>
+        <p class="diag-row">
+          <a class="btn btn-ghost btn-sm" id="diagnosticsLink" href="/api/diagnostics.txt" download>导出诊断信息</a>
+          <span>遇到问题时，把这个文本文件发给开发者。文件名、文件夹和用户名已隐去，不含照片和搜索内容；程序不会自动发送。</span>
+        </p>
         <p>首次索引会下载 Chinese-CLIP 模型与离线地名库，时间取决于网络与照片数量；之后可完全离线使用。视频索引默认使用随依赖安装的 imageio-ffmpeg（也支持系统 ffmpeg）。</p>
       </div>
     </div>
@@ -316,6 +323,28 @@
     </div>
   </dialog>
 
+  <dialog id="excludedDialog" class="dialog people-dialog" aria-labelledby="excludedTitle">
+    <div class="dialog-inner">
+      <header class="dialog-head">
+        <div>
+          <h2 id="excludedTitle">被隔离的图片</h2>
+          <p class="muted">这些被当成截图或文档，不参与普通搜索。最可能误判的排在前面；如果有普通照片，勾选后放回即可，以后重新索引也不会再隔离。</p>
+        </div>
+        <button type="button" class="icon-btn" id="closeExcludedBtn" aria-label="关闭">✕</button>
+      </header>
+      <div class="places-tabs" role="group" aria-label="查看方式">
+        <button type="button" class="chip active" data-excluded-view="hidden">被隔离的</button>
+        <button type="button" class="chip" data-excluded-view="restored">我放回的</button>
+      </div>
+      <div class="person-tools">
+        <button class="btn btn-primary btn-sm" id="excludedApplyBtn" type="button" disabled>放回普通搜索</button>
+        <button class="btn btn-ghost btn-sm" id="excludedAllBtn" type="button">全选已显示的</button>
+        <span id="excludedStatus" class="muted" role="status"></span>
+      </div>
+      <div id="excludedGrid" class="person-media"></div>
+      <button class="btn btn-ghost btn-sm" id="moreExcludedBtn" type="button" hidden>显示更多</button>
+    </div>
+  </dialog>
   <dialog id="placesDialog" class="dialog places-dialog" aria-labelledby="placesTitle">
     <div class="dialog-inner">
       <header class="dialog-head">

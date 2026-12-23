@@ -20,8 +20,10 @@ REGION = {"CN": "中国", "HK": "香港", "MO": "澳门", "TW": "台湾", "US": 
           "AR": "阿根廷", "CL": "智利", "PE": "秘鲁", "MN": "蒙古", "KZ": "哈萨克斯坦"}
 WHERE = "WHERE kind IN ('photo','video') AND COALESCE(is_screen,0)=0"
 HEADER = ("文件名", "文件夹", "类型", "拍摄时间", "时间来源", "国家/地区", "省", "市", "区县", "乡镇/街道", "附近村/社区",
-          "完整地址", "纬度", "经度", "地址来源", "相机")
-WIDTHS = (28, 46, 6, 20, 14, 10, 16, 16, 14, 18, 16, 52, 11, 11, 16, 22)
+          "完整地址", "纬度（WGS84）", "经度（WGS84）", "海拔（米）", "地址来源", "相机")
+WIDTHS = (28, 46, 6, 20, 14, 10, 16, 16, 14, 18, 16, 52, 15, 15, 11, 16, 22)
+GPS_HEADER = ("时间点", "纬度（WGS84）", "经度（WGS84）", "海拔（米）", "文件名", "文件夹", "时间来源")
+GPS_WIDTHS = (20, 15, 15, 11, 28, 60, 34)
 
 
 def _folder(path: str) -> tuple[str, str]:
@@ -33,8 +35,16 @@ def _row(r) -> tuple:
     folder, name = _folder(r["path"])
     return (name, folder, KIND.get(r["kind"], r["kind"]), (r["taken_at"] or "").replace("T", " "),
             TIME_SOURCE.get(r["time_source"], ""), REGION.get(r["country"], r["country"]), r["province"], r["city"],
-            r["district"], r["township"], r["village"], full_address(r), r["lat"], r["lon"],
+            r["district"], r["township"], r["village"], full_address(r), r["lat"], r["lon"], r["alt"],
             SOURCE_LABELS.get(r["place_source"], ""), r["camera"])
+
+
+def _gps_row(r) -> tuple:
+    """One GPS point: yyyymmdd:hh:mm:ss, latitude, longitude, altitude."""
+    folder, name = _folder(r["path"])
+    day, _, clock = (r["taken_at"] or "").partition("T")
+    return (f"{day.replace('-', '')}:{clock[:8]}" if clock else "", r["lat"], r["lon"], r["alt"], name, folder,
+            TIME_SOURCE.get(r["time_source"], ""))
 
 
 def summary(db_path: Path, preview: int = 50) -> dict:
@@ -52,7 +62,7 @@ def summary(db_path: Path, preview: int = 50) -> dict:
         rows = [_row(r) for r in c.execute(
             f"SELECT * FROM media {WHERE} ORDER BY city IS NULL, taken_at DESC LIMIT ?", (preview,))]
         return {"total": total, "with_gps": with_gps, "with_place": sum(r["count"] for r in regions),
-                "pending": pending_count(db), "regions": regions, "months": months,
+                "pending": pending_count(db), "altitude_pending": altitude_pending(db), "regions": regions, "months": months,
                 "folders": [{"path": p, "count": n} for p, n in folders.most_common()],
                 "header": HEADER, "rows": rows}
     finally:
@@ -67,6 +77,8 @@ def export(db_path: Path, target, *, located_only: bool = False) -> None:
         rows = (_row(r) for r in db.conn.execute(f"SELECT * FROM media {where} ORDER BY taken_at, path"))
         write_xlsx(target, [
             ("照片清单", HEADER, WIDTHS, rows),
+            ("GPS（WGS84）", GPS_HEADER, GPS_WIDTHS, (_gps_row(r) for r in db.conn.execute(
+                f"SELECT * FROM media {WHERE} AND lat IS NOT NULL ORDER BY taken_at, path"))),
             ("按地区", ("国家/地区", "省", "市", "区县", "数量", "备注"), (12, 18, 18, 18, 10, 24),
              ((r["country"], r["province"], r["city"], r["district"], r["count"],
                "只知道最近的城镇" if r["near"] else "") for r in data["regions"])),
@@ -83,6 +95,49 @@ def pending_count(db: DB) -> int:
         "SELECT COUNT(*) FROM media WHERE place_source IS NULL AND kind IN ('photo','video')").fetchone()[0]
 
 
+_ALT = "FROM media WHERE alt_read IS NULL AND lat IS NOT NULL AND kind IN ('photo','video')"
+
+
+def altitude_pending(db: DB) -> int:
+    return db.conn.execute(f"SELECT COUNT(*) {_ALT}").fetchone()[0]
+
+
+def _backfill_altitudes(db: DB, stats: dict, progress, checkpoint) -> None:
+    """Older versions did not store the altitude, so files with a position are read once more."""
+    from .metadata import read_image_meta, read_video_meta
+
+    total = altitude_pending(db)
+    last = done = 0
+    while total:
+        checkpoint()
+        rows = db.conn.execute(f"SELECT id,path,kind {_ALT} AND id>? ORDER BY id LIMIT 100", (last,)).fetchall()
+        if not rows:
+            return
+        updates = []
+        try:
+            for r in rows:
+                checkpoint()
+                path = Path(r["path"])
+                last = r["id"]
+                done += 1
+                try:
+                    path.stat()
+                except OSError:
+                    stats["missing"] += 1           # drive not connected: try again another time
+                    continue
+                try:
+                    alt = (read_video_meta if r["kind"] == "video" else read_image_meta)(path).alt
+                except Exception:  # noqa: BLE001 - unreadable metadata is not an error for the user
+                    alt = None
+                updates.append((alt, r["id"]))
+                stats["altitudes"] += alt is not None
+        finally:                                    # stopping keeps what was read
+            with db.conn:
+                db.conn.executemany("UPDATE media SET alt=?, alt_read=1 WHERE id=?", updates)
+        if progress is not None:
+            progress({"stage": "altitudes", "done": done, "total": max(total, done)})
+
+
 def backfill(db_path: Path, progress=None, checkpoint=lambda: None) -> dict:
     """Addresses for media indexed by an older version. Coordinates are already stored, so photos
     are opened only when they have none, to look for an address saved inside the file."""
@@ -92,7 +147,7 @@ def backfill(db_path: Path, progress=None, checkpoint=lambda: None) -> dict:
     from .places import COLUMNS, resolve
 
     db = DB(db_path)
-    stats = {"processed": 0, "located": 0, "missing": 0}
+    stats = {"processed": 0, "located": 0, "missing": 0, "altitudes": 0}
     try:
         total = pending_count(db)
         gaz = Gazetteer(config.DATA_DIR) if total else None
@@ -126,6 +181,7 @@ def backfill(db_path: Path, progress=None, checkpoint=lambda: None) -> dict:
             done += len(rows)
             if progress is not None:
                 progress({"stage": "places", "done": done, "total": max(total, done)})
+        _backfill_altitudes(db, stats, progress, checkpoint)
         return stats
     finally:
         db.conn.close()

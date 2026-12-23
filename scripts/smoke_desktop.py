@@ -69,12 +69,17 @@ def main() -> int:
 
                 time.sleep(2)
                 ImageGrab.grab().save(os.environ["SMOKE_SCREENSHOT"])
+            with urllib.request.urlopen(BASE + "/api/diagnostics.txt", timeout=30) as resp:
+                report = resp.read().decode("utf-8-sig")
+            print("=== diagnostics ===\n" + report)
+            assert health["version"] in report and "这部分读取失败" not in report
+            assert home not in report and Path(home).name not in report, "diagnostics leak a folder name"
             started = time.time()
             request("/api/shutdown", {})
             assert proc.wait(timeout=30) == 0
             took = time.time() - started
             print(f"quit took {took:.1f}s")
-            assert took < 10, "quitting is too slow"
+            assert took < 2, "quitting is too slow"
             print("Desktop smoke test PASSED: window, tray, single instance, clean exit")
             return 0
         except BaseException:

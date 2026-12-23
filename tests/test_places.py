@@ -168,7 +168,7 @@ def test_upgrade_backfills_addresses_and_serves_statistics_and_excel(tmp_path, m
         while srv.service.outstanding_jobs():
             assert time.time() < deadline
             time.sleep(0.02)
-        assert srv.service.current_job()["stats"] == {"processed": 5, "located": 4, "missing": 1}
+        assert srv.service.current_job()["stats"] == {"processed": 5, "located": 4, "missing": 4, "altitudes": 0}
         data = json.loads(urllib.request.urlopen(base + "/api/places", timeout=10).read())
         assert (data["total"], data["with_gps"], data["with_place"], data["pending"]) == (5, 2, 3, 1)
         assert {r["district"] for r in data["regions"]} == {"丹阳市", "西湖区", None}
