@@ -1,4 +1,4 @@
-# MediaKing v0.7 使用说明
+# MediaKing v0.8 使用说明
 
 MediaKing 是一款**完全运行在本机**的私人照片、视频与音频 AI 检索工具。你可以直接用中文自然语言搜索（例如「三年前在杭州吃火锅的照片」「去年夏天在海边的视频」），所有照片、缩略图、向量索引和识别文本都只保存在你自己的电脑上，不会上传到任何云端服务器。
 
@@ -10,7 +10,7 @@ MediaKing 是一款**完全运行在本机**的私人照片、视频与音频 AI
 
 ### 1. Windows 安装包（推荐普通用户）
 
-1. 前往仓库的 [Releases 页面](https://github.com/yuanqingfei/meadiaKing/releases/latest) 下载 **`MediaKing-0.7.1-win-x64-setup.exe`**。
+1. 前往仓库的 [Releases 页面](https://github.com/yuanqingfei/meadiaKing/releases/latest) 下载 **`MediaKing-0.8-win-x64-setup.exe`**。
 2. 双击运行安装向导（**无需管理员权限**，默认安装到当前用户目录，可勾选创建桌面快捷方式）。
    - 如果 Windows SmartScreen 弹出未签名提示，点击 **「更多信息」→「仍要运行」**。
 3. 安装完成后，双击桌面或开始菜单中的 **「MediaKing」** 图标：
