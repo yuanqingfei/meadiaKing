@@ -1402,6 +1402,10 @@ progress::-moz-progress-bar { background: linear-gradient(90deg, var(--accent), 
 .face-chip .face-img { width: 40px; height: 40px; }
 .face-chip input { width: 116px; }
 
+.diag-row { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.diag-row .btn { flex: 0 0 auto; text-decoration: none; }
+.diag-row span { flex: 1 1 260px; }
+
 /* ---------------------------------------------------------------- places */
 .places-dialog { width: min(860px, calc(100vw - 28px)); }
 .places-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0 10px; }

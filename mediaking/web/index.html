@@ -231,6 +231,10 @@
 
       <div class="dialog-note">
         <p>索引只把元数据与向量写入本机 SQLite：<code id="dbInfo">—</code></p>
+        <p class="diag-row">
+          <a class="btn btn-ghost btn-sm" id="diagnosticsLink" href="/api/diagnostics.txt" download>导出诊断信息</a>
+          <span>遇到问题时，把这个文本文件发给开发者。文件名、文件夹和用户名已隐去，不含照片和搜索内容；程序不会自动发送。</span>
+        </p>
         <p>首次索引会下载 Chinese-CLIP 模型与离线地名库，时间取决于网络与照片数量；之后可完全离线使用。视频索引默认使用随依赖安装的 imageio-ffmpeg（也支持系统 ffmpeg）。</p>
       </div>
     </div>

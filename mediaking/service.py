@@ -818,6 +818,11 @@ class MediaService:
             result["memory"] = {"rss": mem.rss, "peak": self._peak_rss}
             return result
 
+    def job_history(self) -> list[dict]:
+        """Every remembered job, finished and failed ones included."""
+        with self._lock:
+            return [j.to_dict() for j in self._jobs.values()]
+
     def current_job(self) -> dict | None:
         with self._lock:
             if self._active_job_id:

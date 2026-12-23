@@ -28,7 +28,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
-from . import __version__, config, place_report
+from . import __version__, config, diagnostics, place_report
 from .people import PeopleError
 from .report import BROWSER_IMAGES, thumb_jpeg, view_jpeg
 from .service import MediaService, ServiceError
@@ -476,6 +476,13 @@ class MediaKingRequestHandler(BaseHTTPRequestHandler):
         elif path == "/api/places/export.xlsx":
             self._require_auth()
             self._serve_places_export(located_only=(qs.get("located") or ["0"])[0] == "1")
+        elif path == "/api/diagnostics.txt":
+            self._require_auth()
+            name = f"MediaKing诊断_{time.strftime('%Y%m%d_%H%M')}.txt"
+            text = "" if self.command == "HEAD" else diagnostics.build(service)
+            # The BOM and CRLF keep old Notepad versions readable.
+            self._send_bytes(200, text.replace("\n", "\r\n").encode("utf-8-sig"), "text/plain; charset=utf-8",
+                             extra_headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}"})
         elif path == "/api/jobs/current":
             self._require_auth()
             self._send_json(200, service.queue_status())
