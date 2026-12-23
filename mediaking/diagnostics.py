@@ -28,8 +28,8 @@ _EXTS = "|".join(sorted((e[1:] for e in config.IMAGE_EXT | config.VIDEO_EXT | co
 _MEDIA = re.compile(rf"\.({_EXTS})(?![A-Za-z0-9])", re.I)
 _START = r"(?:(?<![A-Za-z])[A-Za-z]:[\\/]|\\\\(?=[^\s\\])|(?<![\w:/.<>])/(?=[^\s/]))"
 # A quoted path ends at its quote. An unquoted one may hold spaces, so it runs to the next character
-# that no Windows file name can contain: hiding too much is better than leaking half a name.
-_PATH = re.compile(rf"""(?P<q>["'])(?P<quoted>{_START}[^"'\r\n]*)(?P=q)|(?P<bare>{_START}[^:*?"<>|\r\n]*)""")
+# that no Windows file name can contain, or to the drive letter of the next path: hiding too much is better than leaking half a name.
+_PATH = re.compile(rf"""(?P<q>["'])(?P<quoted>{_START}[^"'\r\n]*)(?P=q)|(?P<bare>{_START}(?:(?!(?<![A-Za-z])[A-Za-z]:[\\/])[^:*?"<>|\r\n])*)""")
 _BARE_NAME = re.compile(rf"[^\s\0:*?\"'<>|\\/]+\.(?:{_EXTS})(?![A-Za-z0-9])", re.I)
 _CODE = re.compile(r'(?P<head>File ")[^"\r\n]*[\\/](?P<tail>(?:mediaking|site-packages|[Ll]ib|python3\.\d+)[\\/][^"\r\n]*\.pyw?")')
 _IP = re.compile(r"(?<![\d.])(?!127\.0\.0\.1|0\.0\.0\.0)\d{1,3}(?:\.\d{1,3}){3}(?![\d.])")
