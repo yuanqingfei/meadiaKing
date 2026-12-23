@@ -47,6 +47,13 @@ class SearchPage:
     relevance_floor: float | None
 
 
+def _person_time(q: Query, rec: dict) -> float | None:
+    """Second at which the first person asked for appears in a video."""
+    if rec["kind"] != "video" or not q.people:
+        return None
+    return q.people[0][1].get(rec["id"])
+
+
 def _normalized_vec(vecs: np.ndarray, idx: int | None) -> np.ndarray | None:
     if idx is None or not vecs.size or idx < 0 or idx >= len(vecs):
         return None
@@ -211,7 +218,7 @@ class Library:
         return {mid: (sc, t) for mid, sc, t, _ in self._media_scores_with_vec(qvec, ids, top_k)}
 
     def _filter_source(self, q: Query):
-        filtered = bool(q.kind or q.ranges or q.months or q.hours or q.weekdays or q.places)
+        filtered = bool(q.kind or q.ranges or q.months or q.hours or q.weekdays or q.places or q.people)
         source = self.audio if q.kind == "audio" else self.media
         lo, hi = 0, len(source)
         if q.ranges:
@@ -242,10 +249,10 @@ class Library:
 
     def search_page(self, text: str, *, offset: int = 0, limit: int = 60,
                     min_score: float | None = None, now: datetime | None = None,
-                    collapse_bursts: bool = False) -> SearchPage:
+                    collapse_bursts: bool = False, people: dict | None = None) -> SearchPage:
         """Paginated search with exact totals for filter-only queries and optional burst folding."""
         q = parse_query(text, self.gaz, now=now, known_points=self.points, year_span=self.year_span,
-                        known_countries=self.countries)
+                        known_countries=self.countries, people=people)
         offset = max(0, int(offset))
         limit = max(0, int(limit))
         filtered, source, lo, hi = self._filter_source(q)
@@ -254,12 +261,13 @@ class Library:
             matched = [source[i] for i in range(lo, hi) if q.match(source[i])]
             raw_total = len(matched)
             if not collapse_bursts:
-                page_hits = [Hit(m) for m in matched[offset:offset + limit]]
+                page_hits = [Hit(m, best_t=_person_time(q, m)) for m in matched[offset:offset + limit]]
                 has_more = (offset + len(page_hits)) < raw_total
                 total_groups = None
                 collapsed_items = len(page_hits)
             else:
-                raw_hits = [Hit(m, vec_idx=self._default_vec_idx(m["id"])) for m in matched]
+                raw_hits = [Hit(m, best_t=_person_time(q, m), vec_idx=self._default_vec_idx(m["id"]))
+                            for m in matched]
                 groups = collapse_burst_hits(raw_hits, self.vecs)
                 page_hits = groups[offset:offset + limit]
                 has_more = (offset + len(page_hits)) < len(groups)
@@ -345,13 +353,13 @@ class Library:
         )
 
     def search(self, text: str, top_k: int = 20, min_score: float | None = None,
-               now: datetime | None = None) -> tuple[Query, list[Hit]]:
+               now: datetime | None = None, people: dict | None = None) -> tuple[Query, list[Hit]]:
         q = parse_query(text, self.gaz, now=now, known_points=self.points, year_span=self.year_span,
-                        known_countries=self.countries)
+                        known_countries=self.countries, people=people)
         filtered, source, lo, hi = self._filter_source(q)
         cands = (source[i] for i in range(lo, hi) if q.match(source[i]))
         if not q.semantic:
-            return q, [Hit(m) for m in islice(cands, max(0, top_k))]
+            return q, [Hit(m, best_t=_person_time(q, m)) for m in islice(cands, max(0, top_k))]
         hits: list[Hit] = []
         visual_ids = None
         if filtered:

@@ -123,6 +123,22 @@ def cmd_search_text(args):
         print("    " + h["snippet"])
 
 
+def cmd_faces(args):
+    from .people import PeopleStore
+
+    store = PeopleStore(Path(args.db).expanduser())
+    store.enable()
+
+    def show(event):
+        if event.get("done") and (event["done"] % 50 == 0 or event["done"] == event.get("total")):
+            label = "下载人脸模型" if event["stage"] == "face_model" else "识别人物"
+            print(f"  {label} {event['done']}/{event['total']}", flush=True)
+
+    r = store.scan(progress=show)
+    print(f"处理 {r['processed']} 个文件，找到 {r['faces']} 张人脸，共 {r['people']} 个人物；"
+          "请在网页的「人物」里命名。")
+
+
 def cmd_recap(args):
     from .memories import Memories
     from .recap import render_recap
@@ -203,6 +219,9 @@ def main(argv=None):
     s.add_argument("--html", help="write an HTML result page")
     s.add_argument("--now", help="pretend current time (ISO), for relative dates in tests")
     s.set_defaults(func=cmd_search)
+
+    s = sub.add_parser("faces", help="find and group people locally (then name them in the web UI)")
+    s.set_defaults(func=cmd_faces)
 
     s = sub.add_parser("search-text", help="search OCR text found in screen/document photos")
     s.add_argument("query")

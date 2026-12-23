@@ -1365,3 +1365,39 @@ progress::-moz-progress-bar { background: linear-gradient(90deg, var(--accent), 
   line-height: 1.6;
   overflow-wrap: anywhere;
 }
+
+/* ---------------------------------------------------------------- people */
+.people-strip { display: flex; gap: 8px; margin-top: 18px; padding: 4px 2px 8px; overflow-x: auto; }
+.people-strip .person { flex: 0 0 92px; }
+.people-dialog { width: min(880px, calc(100vw - 28px)); }
+.people-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 10px; margin: 16px 0; }
+.face-img { width: 68px; height: 68px; border-radius: 50%; object-fit: cover; background: var(--line); flex: 0 0 auto; }
+.person {
+  display: flex; flex-direction: column; align-items: center; gap: 3px; min-width: 0;
+  padding: 10px 6px; border: 1px solid transparent; border-radius: 12px;
+  background: none; color: var(--fg); font: inherit; cursor: pointer;
+}
+.person:hover, .person:focus-visible { background: rgba(255, 255, 255, 0.04); border-color: var(--line); }
+.person-name { max-width: 100%; margin-top: 5px; overflow: hidden; font-size: 13.5px; text-overflow: ellipsis; white-space: nowrap; }
+.person.unnamed .person-name { color: var(--muted); }
+.person-count { color: var(--muted); font-size: 12px; }
+.people-foot { display: flex; justify-content: flex-end; gap: 8px; }
+.person-form { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin: 14px 0; }
+.person-form input, .person-move input, .face-chip input {
+  min-width: 0; padding: 8px 11px; border: 1px solid var(--line); border-radius: 9px;
+  background: var(--bg); color: var(--fg); font: inherit; font-size: 14px;
+}
+.person-form input { flex: 1 1 180px; }
+.person-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; min-height: 38px; font-size: 13px; }
+.person-move { display: flex; flex-wrap: wrap; gap: 8px; }
+.person-move[hidden], .gallery-faces[hidden], .people-strip[hidden] { display: none; }
+.person-media { display: grid; grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 10px; margin: 10px 0 14px; }
+.person-tile { position: relative; }
+.person-open { position: relative; display: block; width: 100%; padding: 0; border: 0; border-radius: 10px; overflow: hidden; background: var(--line); cursor: pointer; }
+.person-open > img:first-child { display: block; width: 100%; aspect-ratio: 1; object-fit: cover; }
+.person-open .face-img { position: absolute; right: 6px; bottom: 6px; width: 44px; height: 44px; border: 2px solid var(--panel); }
+.person-tile > input { position: absolute; top: 8px; left: 8px; width: 20px; height: 20px; accent-color: var(--accent); cursor: pointer; }
+.gallery-faces { display: flex; gap: 14px; padding: 8px 18px; overflow-x: auto; }
+.face-chip { display: flex; align-items: center; flex: 0 0 auto; gap: 8px; }
+.face-chip .face-img { width: 40px; height: 40px; }
+.face-chip input { width: 116px; }

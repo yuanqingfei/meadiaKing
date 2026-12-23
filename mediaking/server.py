@@ -26,6 +26,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 from . import __version__, config
+from .people import PeopleError
 from .report import thumb_jpeg
 from .service import MediaService, ServiceError
 
@@ -202,7 +203,7 @@ class MediaKingRequestHandler(BaseHTTPRequestHandler):
         try:
             self._guard_host()
             self._route_get()
-        except ServiceError as exc:
+        except (ServiceError, PeopleError) as exc:
             self._safe_error(exc.status, exc.code, exc.message)
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             pass
@@ -273,6 +274,8 @@ class MediaKingRequestHandler(BaseHTTPRequestHandler):
                 "/api/search", "/api/search-text", "/api/index", "/api/ocr",
                 "/api/jobs/control", "/api/settings/auto-index", "/api/settings/remote",
                 "/api/fs/pick-native", "/api/ui/open", "/api/shutdown",
+                "/api/people/scan", "/api/people/update", "/api/people/merge", "/api/people/clear",
+                "/api/faces/assign",
             )
             if path not in routes:
                 raise ServiceError("not_found", "接口不存在", 404)
@@ -319,6 +322,20 @@ class MediaKingRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(200, result)
             elif path == "/api/ocr":
                 self._send_json(202, {"job": service.start_ocr()})
+            elif path == "/api/people/scan":
+                self._send_json(202, {"job": service.start_faces()})
+            elif path == "/api/people/update":
+                fields = {k: body[k] for k in ("name", "hidden") if k in body}
+                self._send_json(200, {"person": service.engine.people.update(body.get("id"), **fields)})
+            elif path == "/api/people/merge":
+                self._send_json(200, {"person": service.engine.people.merge(body.get("id"), body.get("into"))})
+            elif path == "/api/people/clear":
+                if not self._is_loopback_client():
+                    raise ServiceError("forbidden_remote_clear", "仅允许在本机清除人物数据", 403)
+                self._send_json(200, service.clear_faces())
+            elif path == "/api/faces/assign":
+                self._send_json(200, service.engine.people.assign(
+                    body.get("face_ids"), name=body.get("name"), ignore=bool(body.get("ignore"))))
             elif path == "/api/jobs/control":
                 job = service.control_job(body.get("id"), body.get("action"))
                 self._send_json(200, {"job": job})
@@ -381,7 +398,7 @@ class MediaKingRequestHandler(BaseHTTPRequestHandler):
                     threading.Timer(0.08, quit_cb).start()
                 else:
                     threading.Timer(0.08, self.server.shutdown).start()
-        except ServiceError as exc:
+        except (ServiceError, PeopleError) as exc:
             self._safe_error(exc.status, exc.code, exc.message)
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             pass
@@ -433,6 +450,22 @@ class MediaKingRequestHandler(BaseHTTPRequestHandler):
 
             target = (qs.get("path") or [None])[0]
             self._send_json(200, list_directory(target))
+        elif path == "/api/people":
+            self._require_auth()
+            self._send_json(200, service.engine.people.overview())
+        elif path.startswith("/api/people/"):
+            self._require_auth()
+            self._send_json(200, service.engine.people.media_of(
+                self._parse_id(path[len("/api/people/"):]),
+                offset=self._int_query(qs, "offset", 0, 0, 10**9), limit=self._int_query(qs, "limit", 60, 1, 200)))
+        elif path.startswith("/api/media-faces/"):
+            self._require_auth()
+            self._send_json(200, {"faces": service.engine.people.in_media(
+                self._parse_id(path[len("/api/media-faces/"):]))})
+        elif path.startswith("/api/face-thumb/"):
+            self._require_auth()
+            self._send_bytes(200, service.engine.people.face_thumb(self._parse_id(path[len("/api/face-thumb/"):])),
+                             "image/jpeg", cache_control="private, max-age=3600")
         elif path == "/api/jobs/current":
             self._require_auth()
             self._send_json(200, service.queue_status())

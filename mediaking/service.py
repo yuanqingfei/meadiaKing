@@ -433,6 +433,19 @@ class MediaService:
         with self._lock:
             return self._enqueue("ocr", [])
 
+    def start_faces(self):
+        """Opt in to people recognition and scan everything not scanned yet."""
+        self.engine.people.enable()
+        with self._lock:
+            return self._enqueue("faces", [])
+
+    def clear_faces(self) -> dict:
+        with self._lock:
+            if any(j.kind == "faces" and j.state not in _TERMINAL for j in self._jobs.values()):
+                raise ServiceError("job_in_progress", "人物识别正在进行，请先取消任务再清除", 409)
+            self.engine.people.clear()
+        return {"ok": True}
+
     def upload_media(self, filename: str, stream, content_length: int,
                      *, mtime: float | None = None, trigger_index: bool = True,
                      subfolder: str = "手机上传") -> dict:
@@ -622,6 +635,7 @@ class MediaService:
                     last_save = now
 
         pending = False
+        faces_pending = False
         result = None
         error = None
         try:
@@ -630,6 +644,8 @@ class MediaService:
                 result = self.engine.index(job.folders, model_name=job.model, progress=on_progress,
                                            checkpoint=checkpoint, defer_ocr=True,
                                            min_file_age=job.min_file_age)
+            elif job.kind == "faces":
+                result = self.engine.people.scan(progress=on_progress, checkpoint=checkpoint)
             db = DB(self.engine.db_path)
             try:
                 if job.kind == "ocr":
@@ -637,10 +653,12 @@ class MediaService:
                         result = ocr.backfill(db, progress=on_progress, checkpoint=checkpoint)
                     if result.get("error"):
                         raise RuntimeError("无法加载 OCR，请检查可选依赖和模型。" + result["error"])
-                else:
+                elif job.kind == "index":
                     pending = config.AUTO_OCR and ocr.pending_count(db) > 0
             finally:
                 db.conn.close()
+            if job.kind == "index":
+                faces_pending = self.engine.people.wants_scan()
         except _Stopped:
             pass
         except BaseException as exc:
@@ -665,6 +683,8 @@ class MediaService:
                 self._jobs[job.id] = self._jobs.pop(job.id)
             if pending and job.state == "done":
                 self._enqueue("ocr", [])
+            if faces_pending and job.state == "done":
+                self._enqueue("faces", [])
             self._save()
             self._dispatch()
 
@@ -742,6 +762,8 @@ class MediaService:
                 text = f"正在识别文字 {p.get('done', 0)}/{p.get('total', 0)}"
             elif stage == "faces":
                 text = f"正在识别人物 {p.get('done', 0)}/{p.get('total', 0)}"
+            elif stage == "face_model":
+                text = "正在下载人脸模型…"
             elif stage == "scanning":
                 text = f"正在扫描文件 ({p.get('scanned', 0)})"
             else:

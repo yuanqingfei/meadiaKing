@@ -22,6 +22,7 @@
         <span class="local-badge" id="localBadge"><span class="local-dot" aria-hidden="true"></span><span id="localBadgeText">全程本机运行</span></span>
         <button class="btn btn-ghost" id="uploadBtn" type="button" title="从手机或本机上传照片、视频、音频并自动建立索引">上传媒体</button>
         <input id="uploadInput" type="file" multiple accept="image/*,video/*,audio/*,.nef,.nrw,.cr3,.cr2,.crw,.raf,.dng,.raw,.arw,.srf,.sr2,.orf,.rw2,.rwl,.pef,.srw,.3fr,.iiq,.dcr,.kdc,.mrw,.erf,.heic,.heif,.avif,.tif,.tiff,.ac3" hidden>
+        <button class="btn btn-ghost" id="openPeopleBtn" type="button">人物</button>
         <button class="btn btn-ghost" id="openIndexBtn" type="button">相册与索引</button>
         <button class="btn btn-quiet" id="logoutBtn" type="button" hidden>退出登录</button>
         <button class="btn btn-quiet" id="quitBtn" type="button" title="停止本地服务并退出">退出</button>
@@ -89,6 +90,8 @@
           </div>
         </div>
       </section>
+
+      <section id="peopleStrip" class="people-strip" aria-label="人物" hidden></section>
 
       <section id="emptyState" class="empty-state" hidden>
         <div class="empty-mark" aria-hidden="true">＋</div>
@@ -264,6 +267,53 @@
     </div>
   </dialog>
 
+  <dialog id="peopleDialog" class="dialog people-dialog" aria-labelledby="peopleTitle">
+    <div class="dialog-inner">
+      <header class="dialog-head">
+        <div>
+          <h2 id="peopleTitle">人物</h2>
+          <p id="peopleLead" class="muted"></p>
+        </div>
+        <button type="button" class="icon-btn" id="closePeopleBtn" aria-label="关闭">✕</button>
+      </header>
+
+      <div id="peopleList">
+        <div class="dialog-actions">
+          <button class="btn btn-primary" id="scanPeopleBtn" type="button">开始识别人物</button>
+          <span id="peopleStatus" class="muted" role="status"></span>
+        </div>
+        <div id="peopleGrid" class="people-grid"></div>
+        <button class="btn btn-ghost btn-sm" id="morePeopleBtn" type="button" hidden></button>
+        <div class="people-foot">
+          <button class="btn btn-quiet btn-sm" id="showHiddenBtn" type="button" hidden></button>
+          <button class="btn btn-quiet btn-sm" id="clearPeopleBtn" type="button" hidden>清除所有人物数据</button>
+        </div>
+      </div>
+
+      <div id="personView" hidden>
+        <button class="btn btn-ghost btn-sm" id="personBackBtn" type="button">← 全部人物</button>
+        <form id="personForm" class="person-form">
+          <img id="personCover" class="face-img" alt="">
+          <label class="visually-hidden" for="personName">姓名</label>
+          <input id="personName" type="text" maxlength="40" autocomplete="off" placeholder="这是谁？例如：妈妈、小明">
+          <button class="btn btn-primary btn-sm" type="submit">保存姓名</button>
+          <button class="btn btn-ghost btn-sm" id="personHideBtn" type="button">隐藏</button>
+        </form>
+        <div class="person-tools">
+          <span id="personHint" class="muted">认错了？勾选不是此人的照片，再选择移到哪里。</span>
+          <span id="personMove" class="person-move" hidden>
+            <input id="moveName" list="peopleNames" type="text" maxlength="40" autocomplete="off"
+                   placeholder="正确的姓名（可留空）" aria-label="正确的姓名">
+            <button class="btn btn-primary btn-sm" id="moveBtn" type="button">移走所选</button>
+          </span>
+        </div>
+        <div id="personMedia" class="person-media"></div>
+        <button class="btn btn-ghost btn-sm" id="personMoreBtn" type="button" hidden>加载更多</button>
+      </div>
+      <datalist id="peopleNames"></datalist>
+    </div>
+  </dialog>
+
   <dialog id="galleryDialog" class="gallery-dialog" aria-labelledby="galleryTitle">
     <div class="gallery-shell">
       <header class="gallery-head">
@@ -286,6 +336,7 @@
         <span id="galleryBurstLabel" class="gallery-burst-label"></span>
         <div id="galleryBurstStrip" class="gallery-burst-strip" aria-label="同组连拍照片"></div>
       </div>
+      <div id="galleryFaces" class="gallery-faces" aria-label="照片里的人物" hidden></div>
       <footer class="gallery-foot">
         <span>← → 键或两侧按钮切换 · Esc 关闭</span>
         <span id="gallerySource"></span>

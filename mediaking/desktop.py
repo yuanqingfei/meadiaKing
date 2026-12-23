@@ -135,6 +135,10 @@ def _prepare_bundled_assets(app_dir: Path, data_home: Path) -> None:
             for key in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE", "HF_DATASETS_OFFLINE"):
                 os.environ.setdefault(key, "1")
 
+    face_dir = app_dir / "models" / "face"
+    if face_dir.is_dir():
+        os.environ.setdefault("MEDIAKING_FACE_DIR", str(face_dir))
+
     # GeoNames cities15000 is tiny; ship it so the first search never needs the network.
     geo_src = app_dir / "data" / "cities15000.txt"
     geo_dst = data_home / "data" / "cities15000.txt"
@@ -169,8 +173,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         from mediaking.tray import SingleInstanceFile
 
-        if not background and SingleInstanceFile.try_wake_existing(data_home):
-            print("[desktop] existing resident instance woken up", flush=True)
+        # Never run two servers on one index, also not when autostart fires twice.
+        if SingleInstanceFile.try_wake_existing(data_home, open_ui=not background):
+            print("[desktop] MediaKing is already running", flush=True)
             return 0
         _prepare_bundled_assets(app_dir, data_home)
         from mediaking import config  # imported after env vars are set

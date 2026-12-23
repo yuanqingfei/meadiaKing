@@ -20,6 +20,9 @@ ONNX_DIR = Path(os.environ.get("MEDIAKING_ONNX_DIR", str(HOME / "models" / "onnx
 # filtering. INT8 is faster/smaller but its screen-gate thresholds are still experimental.
 ONNX_VARIANT = os.environ.get("MEDIAKING_ONNX_VARIANT", "fp32").strip().lower()
 
+# Local face detection / recognition models (see mediaking.faces).
+FACE_DIR = Path(os.environ.get("MEDIAKING_FACE_DIR", str(HOME / "models" / "face"))).expanduser()
+
 RAW_IMAGE_EXT = {
     ".nef", ".nrw", ".cr3", ".cr2", ".crw", ".raf", ".dng", ".raw",
     ".arw", ".srf", ".sr2", ".orf", ".rw2", ".rwl", ".pef", ".srw",

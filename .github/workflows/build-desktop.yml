@@ -161,6 +161,9 @@ jobs:
                   code, stats = req("GET", "/api/stats")
                   assert code == 200, stats
 
+                  code, people = req("GET", "/api/people")
+                  assert people["available"] and people["models_ready"], people
+
                   code, idx = req("POST", "/api/index", {"folders": [str(photos)]})
                   assert code == 202, idx
                   job_id = idx["job"]["id"]
@@ -186,6 +189,17 @@ jobs:
                   code, sres = req("POST", "/api/search", {"query": "风景照片"})
                   assert code == 200, sres
                   print("Search ok; total_matched=", sres.get("total_matched"))
+
+                  # The face models must load and run inside the package, too.
+                  code, scan = req("POST", "/api/people/scan", {})
+                  deadline = time.time() + 120
+                  while True:
+                      job = req("GET", f"/api/jobs/{scan['job']['id']}")[1]["job"]
+                      if job["state"] == "done":
+                          break
+                      assert job["state"] not in ("error", "cancelled") and time.time() < deadline, job
+                      time.sleep(0.5)
+                  print("Face scan ok:", job["stats"])
 
                   code, _ = req("POST", "/api/shutdown", {})
                   assert code == 200

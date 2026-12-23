@@ -39,6 +39,31 @@ CREATE TABLE IF NOT EXISTS ocr_text(
     mean_score REAL,
     ocr_at TEXT
 );
+CREATE TABLE IF NOT EXISTS persons(
+    id INTEGER PRIMARY KEY,
+    name TEXT,                       -- NULL until the user names the person
+    hidden INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT
+);
+CREATE TABLE IF NOT EXISTS faces(
+    id INTEGER PRIMARY KEY,
+    media_id INTEGER NOT NULL REFERENCES media(id) ON DELETE CASCADE,
+    t REAL NOT NULL DEFAULT 0,       -- seconds into video (0 for photos)
+    x REAL, y REAL, w REAL, h REAL,  -- box relative to the upright image (0..1)
+    score REAL,
+    vec BLOB NOT NULL,               -- 128 x float32, normalised
+    thumb BLOB,                      -- cached JPEG crop
+    person_id INTEGER REFERENCES persons(id) ON DELETE SET NULL,
+    manual INTEGER NOT NULL DEFAULT 0  -- placed by the user: never regrouped automatically
+);
+CREATE INDEX IF NOT EXISTS idx_faces_media ON faces(media_id);
+CREATE INDEX IF NOT EXISTS idx_faces_person ON faces(person_id);
+CREATE TABLE IF NOT EXISTS face_scan(
+    media_id INTEGER PRIMARY KEY REFERENCES media(id) ON DELETE CASCADE,
+    version INTEGER NOT NULL,
+    face_count INTEGER NOT NULL DEFAULT 0,
+    scanned_at TEXT
+);
 """
 
 

@@ -41,6 +41,7 @@ MODEL_REPO = "OFA-Sys/chinese-clip-vit-base-patch16"
 MODEL_FILES = ("config.json", "preprocessor_config.json", "vocab.txt", "pytorch_model.bin")
 MODEL_SUBDIR = Path("models") / "chinese-clip-vit-base-patch16"
 ONNX_SUBDIR = Path("models") / "onnx"
+FACE_SUBDIR = Path("models") / "face"
 ONNX_COMMON_FILES = ("vocab.txt", "preprocessor_config.json", "config.json")
 GEONAMES_URL = "https://download.geonames.org/export/dump/cities15000.zip"
 
@@ -140,6 +141,15 @@ def prepare_onnx_model(variant: str) -> None:
     print(f"[assets] ONNX ({variant}) -> {dest}  ({size / 1024**2:.0f} MB)")
 
 
+def prepare_face_models() -> tuple[str, ...]:
+    """Download (checksum-verified) YuNet / SFace once into build_assets."""
+    from mediaking.faces import MODELS, download_models
+
+    download_models(ASSETS / FACE_SUBDIR)
+    print(f"[assets] face models -> {ASSETS / FACE_SUBDIR}")
+    return tuple(MODELS)
+
+
 def prepare_geonames() -> None:
     dest = ASSETS / "data" / "cities15000.txt"
     if dest.is_file() and dest.stat().st_size > 1_000_000:
@@ -185,9 +195,9 @@ def pyinstaller(no_model: bool, backend: str) -> Path:
     for pkg in ("webview", "pythonnet", "clr_loader"):
         if importlib.util.find_spec(pkg) is not None:
             cmd.extend(["--collect-all", pkg])
+    cmd.extend(["--collect-all", "onnxruntime"])   # faces need it with either backend
     if backend == "onnx":
         cmd.extend([
-            "--collect-all", "onnxruntime",
             "--hidden-import", "mediaking.embed_onnx",
             "--hidden-import", "mediaking.clip_processor",
         ])
@@ -273,7 +283,8 @@ def write_readme(stage: Path, backend: str = "onnx", onnx_variant: str = "fp16")
 - 照片不会上传，也不会被复制；索引只读取原始文件夹。
 - {model_note}
 - 已支持：分页「加载更多」、精确匹配总数、低相关度提示分隔线、折叠连拍与灯箱连拍胶片条、后台定时自动增量索引、手机浏览器上传媒体。
-- 已知限制：年度回忆/人脸尚未接入 Web 界面；屏幕翻拍照片会自动隔离（如需搜索图片内文字请在源码环境安装 .[ocr]）；未签名安装包首次运行可能触发 SmartScreen 提示。
+- 人物识别：点页面右上角「人物」→「开始识别人物」，命名后可搜索「妈妈在海边」。人脸数据只存本机，可一键清除。
+- 已知限制：年度回忆尚未接入 Web 界面；屏幕翻拍照片会自动隔离（如需搜索图片内文字请在源码环境安装 .[ocr]）；未签名安装包首次运行可能触发 SmartScreen 提示。
 """
     (stage / "使用说明.txt").write_text(text, encoding="utf-8")
 
@@ -351,6 +362,7 @@ def main() -> int:
             prepare_onnx_model(args.onnx_variant)
         else:
             prepare_model()
+        face_files = prepare_face_models()
     if not args.no_data:
         prepare_geonames()
 
@@ -365,6 +377,9 @@ def main() -> int:
             )
         else:
             _copy_tree(ASSETS / MODEL_SUBDIR, exe_dir / MODEL_SUBDIR)
+        _copy_selected_files(ASSETS / FACE_SUBDIR, exe_dir / FACE_SUBDIR, face_files)
+        for lic in (ROOT / "packaging" / "licenses").glob("*.txt"):
+            shutil.copy2(lic, exe_dir / FACE_SUBDIR / lic.name)
     if not args.no_data:
         _copy_if_needed(ASSETS / "data" / "cities15000.txt", exe_dir / "data" / "cities15000.txt")
 
@@ -400,7 +415,7 @@ def _copy_selected_files(src: Path, dst: Path, names: tuple[str, ...]) -> None:
             raise SystemExit(f"待拷贝的模型文件缺失: {source}")
         shutil.copy2(source, dst / name)
     size = sum((dst / name).stat().st_size for name in names)
-    print(f"[assets] copied ONNX files ({', '.join(names)}) into {dst}  ({size / 1024**2:.1f} MB)")
+    print(f"[assets] copied model files ({', '.join(names)}) into {dst}  ({size / 1024**2:.1f} MB)")
 
 
 def _copy_tree(src: Path, dst: Path) -> None:

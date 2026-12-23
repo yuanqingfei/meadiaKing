@@ -140,8 +140,8 @@ class SingleInstanceFile:
             pass
 
     @classmethod
-    def try_wake_existing(cls, data_home: Path, timeout: float = 1.5) -> bool:
-        """If another MediaKing instance is already alive for ``data_home``, wake its UI."""
+    def try_wake_existing(cls, data_home: Path, timeout: float = 1.5, *, open_ui: bool = True) -> bool:
+        """True if another instance is alive for ``data_home``; also shows its UI by default."""
         info = cls(data_home).read()
         if not info:
             return False
@@ -158,6 +158,8 @@ class SingleInstanceFile:
                     return False
         except Exception:
             return False
+        if not open_ui:
+            return True
         try:
             req = urllib.request.Request(
                 base + "/api/ui/open",

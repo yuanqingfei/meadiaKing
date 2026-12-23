@@ -9,6 +9,9 @@
 
 - **中文多维自然语言检索**：同时解析时间（相对日期、单日、年份、农历/公历节日、季节/时段）、地点（GeoNames 离线城市库）、类型（照片 / 视频 / 音频）与画面语义；视频自动抽帧并定位最佳时间点。
 - **友好的结果浏览体验**：显示精确匹配总数，支持「加载更多」分页、低相关度提示分隔线、「折叠连拍」开关与灯箱连拍胶片条，页内灯箱支持 `←` / `→` / `Esc` 浏览。
+- **本地人物识别**：在本机找出照片和视频里的人并自动分组，命名后可直接搜索「妈妈在海边」「去年和小明的视频」；支持合并、移走认错的人脸、隐藏路人。默认关闭，手动开启后才运行，数据可一键清除。
+- **多格式与相机 RAW**：JPG / PNG / HEIC / TIFF / WebP / AVIF，以及 NEF、CR3、CR2、RAF、DNG、ARW 等相机底片。
+- **独立窗口与后台驻留**：桌面版使用独立窗口，关闭窗口只会收到系统托盘，索引和手机访问继续运行。
 - **屏幕截图自动隔离与可选文字搜索**：复用视觉向量零样本过滤屏幕翻拍、截图与文档，避免污染生活照检索；源码环境可选安装 `.[ocr]` 独立检索图片内文字。
 - **私有手机远程与自动入库**：默认仅监听 `127.0.0.1`；可显式开启 `--host` + `--password` 配合 Tailscale 加密直连（支持 HTTP `Range` 视频拖动播放）、后台定时自动增量索引及手机浏览器一键上传。
 - **大库安全与低内存检索**：递归扫描目录、任务暂停/继续/断点续建、同盘移动/改名保留向量、大批量防误删保护、NumPy 内存映射向量检索（10 万级预热 P95 约 133 ms）与 SQLite 完整性校验备份。
@@ -61,6 +64,7 @@ mediaking backup "library-backup.db"                        # 完整性校验快
 | 季节 / 时段 | 夏天 / 寒假 / 晚上 / 周末 | 月份、小时、星期过滤 |
 | 地点 | 杭州 / 成都 / Sanya | GeoNames 离线地名库（含中文别名）+ 半径匹配 |
 | 类型 | 照片 / 视频 / 音频 | EXIF / 文件类型 |
+| 人物 | 妈妈 / 我和小明 | 本地人脸分组 + 你起的名字 |
 | 画面内容 | 吃火锅 / 冰雕 / 海边 / 熊猫 | Chinese-CLIP 图文向量（视频按帧定位最佳时间点） |
 
 ## 架构概览
@@ -84,6 +88,7 @@ mediaking backup "library-backup.db"                        # 完整性校验快
 | [`indexer.py`](mediaking/indexer.py) | 递归增量索引、视频抽帧、移动/改名识别与防误删保护 |
 | [`screen.py`](mediaking/screen.py) / [`ocr.py`](mediaking/ocr.py) | 屏幕/文档零样本隔离与可选 RapidOCR 文字索引 |
 | [`query.py`](mediaking/query.py) / [`search.py`](mediaking/search.py) | 自然语言解析、过滤、内存映射向量排序、低相关度提示与连拍折叠 |
+| [`faces.py`](mediaking/faces.py) / [`people.py`](mediaking/people.py) | 本地人脸检测与特征（YuNet + SFace，ONNX Runtime）、人物分组、命名与更正 |
 | [`memories.py`](mediaking/memories.py) / [`recap.py`](mediaking/recap.py) | 事件/旅行/年度故事与年度回忆视频生成 |
 | [`engine.py`](mediaking/engine.py) / [`service.py`](mediaking/service.py) / [`server.py`](mediaking/server.py) | 模块化单体：引擎门面、JSON 服务接口与安全 HTTP 适配器 |
 | [`desktop.py`](mediaking/desktop.py) / [`web/`](mediaking/web/) | 桌面启动器（支持命令行透传）与无外部依赖的本地 Web 界面 |

@@ -43,6 +43,12 @@
     pickerParent: null,
     pickerNativeAvailable: false,
     remote: false,
+    people: null,
+    peopleShown: 60,
+    showHidden: false,
+    person: null,
+    personHits: [],
+    personPicked: new Set(),
     resident: false,
   };
 
@@ -523,6 +529,7 @@
 
   // ---------------------------------------------------------------- gallery
   function galleryItems(source) {
+    if (source === "person") return state.personHits;
     return source === "ocr" ? state.ocrHits : state.searchHits;
   }
 
@@ -587,7 +594,8 @@
     $id("galleryOriginal").textContent = isVideo ? "打开原视频" : (isAudio ? "打开音频" : "打开原图");
     $id("galleryPrev").disabled = items.length < 2;
     $id("galleryNext").disabled = items.length < 2;
-    $id("gallerySource").textContent = state.gallery.source === "ocr" ? "图片文字匹配" : "搜索结果";
+    $id("gallerySource").textContent = { ocr: "图片文字匹配", person: "人物照片" }[state.gallery.source] || "搜索结果";
+    renderGalleryFaces(hit);
 
     const media = $id("galleryMedia");
     media.replaceChildren();
@@ -1016,6 +1024,14 @@
           pct = p.total ? (Number(p.done) / Number(p.total)) * 100 : null;
           detail = `正在识别图片文字 ${p.done ?? 0} / ${p.total ?? 0}（${p.with_text ?? 0} 张有文字）`;
           break;
+        case "faces":
+          pct = p.total ? (Number(p.done) / Number(p.total)) * 100 : null;
+          detail = `正在识别人物 ${p.done ?? 0} / ${p.total ?? 0}（找到 ${p.faces ?? 0} 张人脸）`;
+          break;
+        case "face_model":
+          pct = p.total ? (Number(p.done) / Number(p.total)) * 100 : null;
+          detail = "正在下载人脸模型（约 39 MB，只需一次）…";
+          break;
         case "folder_done":
           detail = `${p.folder || ""} — ${statsLine(p.stats || {})}`;
           break;
@@ -1023,16 +1039,16 @@
           detail = "正在处理…";
       }
     } else if (job.state === "done") {
-      label = job.kind === "ocr" ? "文字识别完成" : "索引完成";
+      label = `${jobKind(job)}完成`;
       pct = 100;
       detail = jobSummary(job);
     } else if (job.state === "error") {
-      label = job.kind === "ocr" ? "文字识别失败" : "索引失败";
+      label = `${jobKind(job)}失败`;
       detail = job.error || "未知错误";
     }
 
     if (jobLabels[job.state]) label = jobLabels[job.state];
-    if (job.kind === "ocr" && job.state === "running") label = "文字识别中…";
+    if (job.kind !== "index" && job.state === "running") label = `${jobKind(job)}中…`;
     if (job.state === "paused") detail = "继续后会跳过已经提交的文件。";
     if (job.state === "cancelled") detail = "已保留提交的索引。";
     $id("jobState").textContent = label;
@@ -1052,7 +1068,16 @@
     paused: "已暂停", pausing: "正在暂停…", cancelling: "正在取消…", cancelled: "已取消"
   };
 
+  const jobKind = (job) => ({ ocr: "文字识别", faces: "人物识别" }[job.kind] || "索引");
+
   function jobSummary(job) {
+    if (job.kind === "faces") {
+      const s = job.stats;
+      let text = `识别 ${s.processed} 个文件，找到 ${s.faces} 张人脸，目前共 ${s.people} 个人物。`;
+      if (s.failed) text += `${s.failed} 个文件无法读取。`;
+      if (s.missing) text += `${s.missing} 个文件不在原位置，下次再试。`;
+      return text;
+    }
     return job.kind === "ocr"
       ? `识别 ${job.stats.processed} 张，其中 ${job.stats.with_text} 张有文字`
       : summaryDone(job.stats);
@@ -1081,7 +1106,7 @@
       const name = document.createElement("span");
       const status = jobLabels[job.state] || (job.state === "queued" ? "排队中" : "运行中");
       const prefix = job.auto ? "自动巡检 · " : "";
-      name.textContent = prefix + status + " · " + (job.kind === "ocr" ? "图片文字识别" : job.folders.join("、"));
+      name.textContent = prefix + status + " · " + (job.kind === "index" ? job.folders.join("、") : jobKind(job));
       row.append(name);
       function actionButton(action, text) {
         const button = document.createElement("button");
@@ -1115,6 +1140,7 @@
         state.job = job;
         renderJob(job);
         renderQueue(data.jobs || [], data.memory, job);
+        followPeopleJob(job);
         if (isActive(job)) schedulePoll();
         if (previous && isActive(previous) &&
             (!isActive(job) || previous.id !== job.id || previous.state !== job.state)) {
@@ -1123,6 +1149,7 @@
           if (finished?.state === "done") showToast(jobSummary(finished));
           if (finished?.state === "error") showToast(finished.error, true);
           await refreshStats();
+          await loadPeople();
         }
       } catch (err) {
         showToast(err.message || String(err), true);
@@ -1349,6 +1376,7 @@
   async function loadAppData() {
     try {
       await refreshStats();
+      loadPeople();
     } catch (err) {
       if (err.status === 401) return;
       showToast(err.message || String(err), true);
@@ -1372,6 +1400,334 @@
         schedulePoll();
       }
     } catch (_err) { /* no job yet / server just started */ }
+  }
+
+  // ---------------------------------------------------------------- people
+  const personLabel = (p) => p.name || "未命名";
+  const faceUrl = (id) => `/api/face-thumb/${id}`;
+
+  function faceImg(faceId) {
+    const img = document.createElement("img");
+    img.className = "face-img";
+    img.loading = "lazy";
+    img.alt = "";
+    if (faceId) img.src = faceUrl(faceId);
+    img.addEventListener("error", () => { img.style.visibility = "hidden"; }, { once: true });
+    return img;
+  }
+
+  function personButton(p) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `person${p.name ? "" : " unnamed"}`;
+    const name = document.createElement("span");
+    name.className = "person-name";
+    name.textContent = personLabel(p);
+    const count = document.createElement("span");
+    count.className = "person-count";
+    count.textContent = `${p.count} 个`;
+    btn.append(faceImg(p.cover), name, count);
+    return btn;
+  }
+
+  async function loadPeople() {
+    try {
+      state.people = await requestJson("/api/people");
+    } catch (err) {
+      if (err.status !== 401) showToast(err.message, true);
+      return;
+    }
+    renderPeople();
+  }
+
+  function renderPeople() {
+    const data = state.people;
+    if (!data) return;
+    const visible = data.people.filter((p) => !p.hidden && p.count);
+    const hidden = data.people.filter((p) => p.hidden);
+
+    const names = $id("peopleNames");
+    names.replaceChildren(...data.people.filter((p) => p.name).map((p) => {
+      const opt = document.createElement("option");
+      opt.value = p.name;
+      return opt;
+    }));
+
+    const strip = $id("peopleStrip");
+    strip.hidden = !visible.length;
+    strip.replaceChildren(...visible.slice(0, 16).map((p) => {
+      const btn = personButton(p);
+      btn.title = p.name ? `搜索 ${p.name}` : "点击命名";
+      btn.addEventListener("click", () => {
+        if (!p.name) { openPeopleDialog(p.id); return; }
+        $id("query").value = p.name;
+        runSearch(p.name);
+      });
+      return btn;
+    }));
+
+    $id("peopleLead").textContent = data.enabled
+      ? "点开一个人物并命名，之后就能搜索「妈妈在海边」这样的句子。"
+      : "在本机找出照片和视频里的人，按人分组。人脸数据只存在这台电脑的索引里，不会上传，可随时清除。";
+    const scan = $id("scanPeopleBtn");
+    const running = isActive(state.job) && state.job.kind === "faces";
+    scan.hidden = data.enabled && !data.pending && !running;
+    scan.disabled = !data.available || running;
+    scan.textContent = running ? "识别中…" : (data.enabled ? `识别剩余 ${data.pending} 个文件` : "开始识别人物");
+    if (!running) {
+      let status = "";
+      if (!data.available) status = "缺少 onnxruntime，请重新安装依赖。";
+      else if (!data.enabled && !data.models_ready) status = "首次需要联网下载约 39 MB 的人脸模型。";
+      else if (data.enabled && !data.pending && !visible.length) {
+        status = "没有找到出现 3 次以上的人物。打开照片后，也可以在下方直接给人脸命名。";
+      }
+      $id("peopleStatus").textContent = status;
+    }
+
+    const shown = state.showHidden ? hidden : data.people.filter((p) => !p.hidden);
+    const grid = $id("peopleGrid");
+    grid.replaceChildren(...shown.slice(0, state.peopleShown).map((p) => {
+      const btn = personButton(p);
+      btn.addEventListener("click", () => openPerson(p.id));
+      return btn;
+    }));
+    const more = $id("morePeopleBtn");
+    more.hidden = shown.length <= state.peopleShown;
+    more.textContent = `显示更多（还有 ${shown.length - state.peopleShown} 个）`;
+    const toggle = $id("showHiddenBtn");
+    toggle.hidden = !hidden.length && !state.showHidden;
+    toggle.textContent = state.showHidden ? "返回全部人物" : `已隐藏 ${hidden.length} 个`;
+    $id("clearPeopleBtn").hidden = !data.enabled || state.remote;
+  }
+
+  function followPeopleJob(job) {
+    if (!job || job.kind !== "faces" || !isActive(job)) return;
+    const p = job.progress || {};
+    let text = "等待开始…";
+    if (job.state === "paused") text = "已暂停，可在「相册与索引」里继续。";
+    else if (p.stage === "face_model") {
+      text = `正在下载人脸模型 ${p.total ? Math.round((p.done / p.total) * 100) : 0}%`;
+    } else if (p.stage === "faces") {
+      text = `已处理 ${p.done} / ${p.total}，找到 ${p.faces} 张人脸。可以关闭窗口，识别会在后台继续。`;
+    }
+    $id("peopleStatus").textContent = text;
+    // The server regroups after 300, 600, 1200 … files, so refresh the grid at the same pace.
+    const step = Math.floor(Math.log2(Math.max(1, (p.done || 0) / 300)) + ((p.done || 0) >= 300 ? 1 : 0));
+    if (step !== state.peopleStep) {
+      state.peopleStep = step;
+      loadPeople();
+    }
+  }
+
+  function openPeopleDialog(personId = null) {
+    const dialog = $id("peopleDialog");
+    if (!dialog.open) dialog.showModal();
+    showPeopleList();
+    if (personId) openPerson(personId);
+    else loadPeople();
+  }
+
+  function showPeopleList() {
+    state.person = null;
+    $id("peopleTitle").textContent = "人物";
+    $id("peopleLead").hidden = false;
+    $id("personView").hidden = true;
+    $id("peopleList").hidden = false;
+  }
+
+  async function openPerson(id, offset = 0) {
+    let data;
+    try {
+      data = await requestJson(`/api/people/${id}?offset=${offset}&limit=60`);
+    } catch (err) {
+      showToast(err.message, true);
+      if (err.status === 404) { showPeopleList(); loadPeople(); }
+      return;
+    }
+    if (!offset) {
+      state.personHits = [];
+      state.personPicked.clear();
+      $id("personMedia").replaceChildren();
+      $id("personName").value = data.person.name || "";
+      $id("moveName").value = "";
+      const summary = state.people && state.people.people.find((p) => p.id === id);
+      const cover = (summary && summary.cover) || (data.hits[0] && data.hits[0].face_id);
+      $id("personCover").style.visibility = cover ? "" : "hidden";
+      if (cover) $id("personCover").src = faceUrl(cover);
+      $id("personHideBtn").textContent = data.person.hidden ? "取消隐藏" : "隐藏";
+    }
+    state.person = { ...data.person, next: data.next_offset };
+    $id("peopleTitle").textContent = `${personLabel(data.person)} · ${data.total} 个照片和视频`;
+    $id("peopleLead").hidden = true;
+    $id("peopleList").hidden = true;
+    $id("personView").hidden = false;
+    $id("personMoreBtn").hidden = !data.has_more;
+    const start = state.personHits.length;
+    state.personHits = state.personHits.concat(data.hits);
+    $id("personMedia").append(...data.hits.map((hit, i) => buildPersonTile(hit, start + i)));
+    updatePicked();
+  }
+
+  function buildPersonTile(hit, index) {
+    const tile = document.createElement("div");
+    tile.className = "person-tile";
+    const open = document.createElement("button");
+    open.type = "button";
+    open.className = "person-open";
+    open.title = `${hit.name} · ${fmtDateTime(hit.taken_at)}`;
+    open.setAttribute("aria-label", `查看 ${hit.name}`);
+    const img = document.createElement("img");
+    img.loading = "lazy";
+    img.alt = "";
+    img.src = `/api/thumb/${hit.id}?size=320${hit.best_t !== null ? `&t=${hit.best_t}` : ""}`;
+    open.append(img, faceImg(hit.face_id));
+    open.addEventListener("click", () => openGallery("person", index));
+    const pick = document.createElement("input");
+    pick.type = "checkbox";
+    pick.setAttribute("aria-label", `${hit.name} 不是此人`);
+    pick.addEventListener("change", () => {
+      if (pick.checked) state.personPicked.add(hit.face_id);
+      else state.personPicked.delete(hit.face_id);
+      updatePicked();
+    });
+    tile.append(open, pick);
+    return tile;
+  }
+
+  function updatePicked() {
+    const n = state.personPicked.size;
+    $id("personMove").hidden = !n;
+    $id("personHint").textContent = n
+      ? `已选 ${n} 个，移到：`
+      : "认错了？勾选不是此人的照片，再选择移到哪里。";
+  }
+
+  async function savePersonName(ev) {
+    ev.preventDefault();
+    const { id } = state.person;
+    const name = $id("personName").value.trim();
+    try {
+      await postJson("/api/people/update", { id, name });
+      showToast(name ? `已命名为「${name}」，现在可以直接搜索这个名字。` : "已清除姓名");
+      await loadPeople();
+      showPeopleList();
+    } catch (err) {
+      if (err.code !== "name_exists") { showToast(err.message, true); return; }
+      if (!window.confirm(`已经有一位「${name}」。是同一个人吗？\n\n确定后会把两组合并。`)) return;
+      try {
+        await postJson("/api/people/merge", { id, into: name });
+        showToast(`已合并到「${name}」`);
+        await loadPeople();
+        showPeopleList();
+      } catch (e) { showToast(e.message, true); }
+    }
+  }
+
+  async function assignFaces(faceIds, body) {
+    const result = await postJson("/api/faces/assign", { face_ids: faceIds, ...body });
+    await loadPeople();
+    return result;
+  }
+
+  async function renderGalleryFaces(hit) {
+    const bar = $id("galleryFaces");
+    bar.dataset.media = String(hit.id);
+    if (!state.people || !state.people.faces || hit.kind === "audio") {
+      bar.hidden = true;
+      return;
+    }
+    let faces = [];
+    try {
+      faces = (await requestJson(`/api/media-faces/${hit.id}`)).faces;
+    } catch (_err) { /* the photo itself is still useful */ }
+    if (bar.dataset.media !== String(hit.id)) return; // moved on to another photo
+    bar.hidden = !faces.length;
+    bar.replaceChildren(...faces.map((face) => {
+      const chip = document.createElement("form");
+      chip.className = "face-chip";
+      const input = document.createElement("input");
+      input.type = "text";
+      input.maxLength = 40;
+      input.value = face.name || "";
+      input.placeholder = "这是谁？";
+      input.setAttribute("list", "peopleNames");
+      input.setAttribute("aria-label", "此人的姓名");
+      const save = document.createElement("button");
+      save.type = "submit";
+      save.className = "btn btn-primary btn-sm";
+      save.textContent = "保存";
+      save.hidden = true;
+      input.addEventListener("input", () => {
+        save.hidden = !input.value.trim() || input.value.trim() === (face.name || "");
+      });
+      chip.addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        const name = input.value.trim();
+        if (!name || name === face.name) return;
+        try {
+          // Naming a face in an unnamed group names the whole group; otherwise fix this one face.
+          const known = state.people.people.some((p) => p.name && p.name.toLowerCase() === name.toLowerCase());
+          if (face.person_id && !face.name) {
+            await postJson(known ? "/api/people/merge" : "/api/people/update",
+              known ? { id: face.person_id, into: name } : { id: face.person_id, name });
+            await loadPeople();
+          } else {
+            await assignFaces([face.id], { name });
+          }
+          showToast(`已标记为「${name}」`);
+          renderGalleryFaces(hit);
+        } catch (err) { showToast(err.message, true); }
+      });
+      chip.append(faceImg(face.id), input, save);
+      return chip;
+    }));
+  }
+
+  function bindPeopleEvents() {
+    const dialog = $id("peopleDialog");
+    $id("openPeopleBtn").addEventListener("click", () => openPeopleDialog());
+    $id("closePeopleBtn").addEventListener("click", () => dialog.close());
+    dialog.addEventListener("click", (ev) => { if (ev.target === dialog) dialog.close(); });
+    $id("scanPeopleBtn").addEventListener("click", async () => {
+      try {
+        state.job = (await postJson("/api/people/scan", {})).job;
+        renderPeople();
+        followPeopleJob(state.job);
+        schedulePoll(0);
+      } catch (err) { showToast(err.message, true); }
+    });
+    $id("morePeopleBtn").addEventListener("click", () => { state.peopleShown += 60; renderPeople(); });
+    $id("showHiddenBtn").addEventListener("click", () => { state.showHidden = !state.showHidden; renderPeople(); });
+    $id("clearPeopleBtn").addEventListener("click", async () => {
+      if (!window.confirm("清除全部人脸数据、分组和姓名？\n\n照片和其他索引不受影响，但命名需要重新做。")) return;
+      try {
+        await postJson("/api/people/clear", {});
+        showToast("人物数据已清除，识别已关闭。");
+        await loadPeople();
+      } catch (err) { showToast(err.message, true); }
+    });
+    $id("personBackBtn").addEventListener("click", () => { showPeopleList(); loadPeople(); });
+    $id("personForm").addEventListener("submit", savePersonName);
+    $id("personMoreBtn").addEventListener("click", () => openPerson(state.person.id, state.person.next));
+    $id("personHideBtn").addEventListener("click", async () => {
+      const { id, hidden } = state.person;
+      try {
+        await postJson("/api/people/update", { id, hidden: !hidden });
+        showToast(hidden ? "已取消隐藏" : "已隐藏，不再显示此人物");
+        await loadPeople();
+        showPeopleList();
+      } catch (err) { showToast(err.message, true); }
+    });
+    $id("moveBtn").addEventListener("click", async () => {
+      const name = $id("moveName").value.trim();
+      const { id } = state.person;
+      try {
+        await assignFaces([...state.personPicked], name ? { name } : {});
+        showToast(name ? `已移到「${name}」` : "已移到一个新的未命名人物");
+        if (state.people.people.some((p) => p.id === id)) openPerson(id);
+        else showPeopleList();
+      } catch (err) { showToast(err.message, true); }
+    });
   }
 
   // ---------------------------------------------------------------- events / startup
@@ -1461,6 +1817,7 @@
       } catch (err) { showToast(err.message, true); }
     });
     $id("quitBtn").addEventListener("click", quitApp);
+    bindPeopleEvents();
 
     const dialog = $id("indexDialog");
     dialog.addEventListener("click", (ev) => {
@@ -1477,11 +1834,13 @@
     gallery.addEventListener("close", () => {
       state.gallery = null;
       $id("galleryMedia").replaceChildren();
+      $id("galleryFaces").hidden = true;
       $id("galleryBurstBar").hidden = true;
       $id("galleryBurstStrip").replaceChildren();
     });
     document.addEventListener("keydown", (ev) => {
       if (!gallery.open || !state.gallery) return;
+      if (ev.target instanceof HTMLInputElement) return; // typing a name
       if (ev.key === "ArrowLeft") {
         ev.preventDefault();
         stepGallery(-1);
