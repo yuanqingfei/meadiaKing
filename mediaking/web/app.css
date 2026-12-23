@@ -1422,3 +1422,4 @@ button.places-row:hover, button.places-row:focus-visible { background: rgba(255,
 .places-foot { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-top: 14px; }
 .places-foot .btn { text-decoration: none; }
 .places-note { margin: 12px 0 0; font-size: 12px; line-height: 1.6; }
+.known-folders { margin: 6px 0 0; font-size: 12.5px; word-break: break-all; }

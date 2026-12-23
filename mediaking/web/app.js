@@ -222,7 +222,12 @@
   function populateFolderField(stats, force = false) {
     const field = $id("folderInput");
     if (!force && document.activeElement === field) return;
-    const folders = stats && Array.isArray(stats.folders) ? stats.folders : [];
+    const known = stats && Array.isArray(stats.folders) ? stats.folders : [];
+    const folders = stats && Array.isArray(stats.last_folders) && stats.last_folders.length ? stats.last_folders : known;
+    const shown = field.value.split(/\r?\n/).map((l) => l.trim());
+    const others = known.filter((f) => !(field.value.trim() ? shown : folders).includes(f));
+    $id("knownFolders").hidden = !others.length;
+    $id("knownFolders").textContent = `其他已索引的文件夹（不用重复填写）：${others.join("、")}`;
     if (folders.length) {
       if (force || !field.value.trim()) field.value = folders.join("\n");
     } else if (!field.value.trim()) {
@@ -1062,7 +1067,9 @@
 
     if (jobLabels[job.state]) label = jobLabels[job.state];
     if (job.kind !== "index" && job.state === "running") label = `${jobKind(job)}中…`;
-    if (job.state === "paused") detail = "点「继续」接着做，已经索引过的文件会直接跳过。";
+    if (job.state === "paused") {
+      detail = `${job.kind === "index" ? `未完成：${job.folders.join("、")}。` : ""}点「继续」接着做，已经索引过的文件会直接跳过。`;
+    }
     if (job.state === "cancelled") detail = "已保留提交的索引。";
     $id("jobState").textContent = label;
     $id("jobDetail").textContent = detail;
