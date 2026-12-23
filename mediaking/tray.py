@@ -226,8 +226,8 @@ class TrayController:
             summary = self._status_text()
             ok = confirm_force_quit_native(
                 f"MediaKing {summary}。\n\n"
-                "如果只是想关掉窗口，点击「否」即可——直接关闭窗口不会中断后台索引或手机访问。\n\n"
-                "确定要立即停止后台服务吗？"
+                "是（Yes）：立即退出。已完成的部分已经保存，下次启动后点「继续」接着做，不需要先暂停。\n\n"
+                "否（No）：继续在后台运行。直接关闭窗口也不会中断索引或手机访问。"
             )
             if not ok:
                 return

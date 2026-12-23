@@ -11,6 +11,7 @@ import hmac
 import ipaddress
 import json
 import mimetypes
+import os
 import re
 import secrets
 import socket
@@ -36,6 +37,7 @@ LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 _SESSION_COOKIE = "mediaking_session"
 _LOGIN_WINDOW_SECONDS = 60.0
 _LOGIN_MAX_FAILURES = 5
+QUIT_LIMIT_SECONDS = 4.0      # a confirmed quit never takes longer than this
 _RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
 STATIC_TYPES = {
     ".html": "text/html; charset=utf-8",
@@ -739,16 +741,47 @@ def serve_app(*, db_path: str | Path | None = None, port: int = 8765,
         local_url,
         resident_getter=lambda: bool(server.resident_mode),
         notify_minimized=lambda msg: tray_ctrl.notify(msg) if tray_ctrl is not None else None,
-        on_closed_exit=lambda: server.shutdown(),
+        on_closed_exit=lambda: window_closed_exit(),
         ui_mode=ui_mode,
         storage_dir=data_home / "webview",
     )
     server.on_open_ui = win_ctrl.open_or_focus
 
+    quitting = threading.Event()
+
+    def exit_process() -> None:
+        # Skip interpreter shutdown: it waits for native model threads that are mid-image. Everything
+        # is already committed to SQLite per batch, and an interrupted job is resumable.
+        inst.clear()
+        for stream in (sys.stdout, sys.stderr):
+            try:
+                stream.flush()
+            except Exception:  # noqa: BLE001
+                pass
+        os._exit(0)
+
+    def begin_exit() -> None:
+        if quitting.is_set():
+            return
+        quitting.set()
+        limit = threading.Timer(QUIT_LIMIT_SECONDS, exit_process)
+        limit.daemon = True
+        limit.start()
+        print("[quit] stopping", flush=True)
+
     def quit_all() -> None:
+        begin_exit()
+        if tray_ctrl is not None:
+            tray_ctrl.notify("正在退出，进度已保存。")
         win_ctrl.request_close()
+        server.service.pause_active()
         if tray_ctrl is not None:
             tray_ctrl.stop()
+        server.shutdown()
+
+    def window_closed_exit() -> None:
+        begin_exit()
+        server.service.pause_active()
         server.shutdown()
 
     server.on_quit_request = quit_all
@@ -799,4 +832,6 @@ def serve_app(*, db_path: str | Path | None = None, port: int = 8765,
             tray_ctrl.stop()
         inst.clear()
         server.server_close()
+    if quitting.is_set():
+        exit_process()
     return 0
