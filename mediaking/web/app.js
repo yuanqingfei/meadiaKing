@@ -222,6 +222,10 @@
   function populateFolderField(stats, force = false) {
     const field = $id("folderInput");
     if (!force && document.activeElement === field) return;
+    const canOcr = !stats || stats.ocr_available !== false;
+    document.querySelector(".ocr-toggle").hidden = !canOcr;
+    $id("startOcrBtn").hidden = !canOcr;
+    if (!canOcr) $id("includeText").checked = false;
     const known = stats && Array.isArray(stats.folders) ? stats.folders : [];
     const folders = stats && Array.isArray(stats.last_folders) && stats.last_folders.length ? stats.last_folders : known;
     const shown = field.value.split(/\r?\n/).map((l) => l.trim());
@@ -263,7 +267,7 @@
 
     const link = document.createElement("a");
     link.className = "card-media";
-    link.href = `/api/media/${hit.id}`;
+    link.href = `/api/view/${hit.id}`;
     link.target = "_blank";
     link.rel = "noopener";
     link.title = hit.kind === "audio" ? "打开音频" : "打开原图 / 原视频";
@@ -480,7 +484,7 @@
   function buildOcrCard(hit, index) {
     const card = document.createElement("a");
     card.className = "ocr-card";
-    card.href = `/api/media/${hit.id}`;
+    card.href = `/api/view/${hit.id}`;
     card.target = "_blank";
     card.rel = "noopener";
     card.title = "打开原图";
@@ -603,7 +607,7 @@
     }
     $id("galleryMeta").textContent = meta;
     $id("galleryCounter").textContent = `${index + 1} / ${items.length}`;
-    $id("galleryOriginal").href = `/api/media/${hit.id}`;
+    $id("galleryOriginal").href = `/api/view/${hit.id}`;
     $id("galleryOriginal").textContent = isVideo ? "打开原视频" : (isAudio ? "打开音频" : "打开原图");
     $id("galleryPrev").disabled = items.length < 2;
     $id("galleryNext").disabled = items.length < 2;
@@ -1102,6 +1106,9 @@
       if (s.failed) text += `${s.failed} 个文件无法读取。`;
       if (s.missing) text += `${s.missing} 个文件不在原位置，下次再试。`;
       return text;
+    }
+    if (job.kind === "ocr" && job.stats.restored) {
+      return `已识别 ${job.stats.processed} 张图片，${job.stats.with_text} 张含文字；${job.stats.restored} 张没有文字的照片已放回普通搜索。`;
     }
     return job.kind === "ocr"
       ? `识别 ${job.stats.processed} 张，其中 ${job.stats.with_text} 张有文字`

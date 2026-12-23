@@ -70,6 +70,7 @@ def test_interrupted_worker_recovers_as_paused(tmp_path):
 
 
 def test_http_queue_controls(tmp_path, monkeypatch):
+    monkeypatch.setattr(ocr, "is_available", lambda: True)
     service = MediaService(tmp_path / "library.db")
     entered, release = threading.Event(), threading.Event()
 
@@ -113,6 +114,7 @@ def test_http_queue_controls(tmp_path, monkeypatch):
 def test_independent_ocr_and_automatic_followup(tmp_path, monkeypatch):
     monkeypatch.setattr(indexer, "Gazetteer", lambda *_: None)
     monkeypatch.setattr(config, "AUTO_OCR", True)
+    monkeypatch.setattr(ocr, "is_available", lambda: True)
     monkeypatch.setattr(ocr, "get_engine", lambda: object())
     monkeypatch.setattr(ocr, "recognize", lambda p: dict(text="文字", line_count=1, mean_score=1))
     root = tmp_path / "empty"

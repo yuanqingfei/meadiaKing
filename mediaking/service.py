@@ -23,6 +23,7 @@ import psutil
 from . import config, ocr, place_report
 from .db import DB
 from .engine import MediaEngine
+from .indexer import restore_textless
 from .places import COLUMNS, full_address, release_places
 from .search import search_confidence, search_confidence_for_page
 
@@ -478,6 +479,8 @@ class MediaService:
             return self._enqueue("index", cleaned, resume=True)
 
     def start_ocr(self):
+        if not ocr.is_available():
+            raise ServiceError("ocr_unavailable", "当前版本没有安装图片文字识别组件", 409)
         with self._lock:
             return self._enqueue("ocr", [], resume=True)
 
@@ -735,12 +738,16 @@ class MediaService:
             db = DB(self.engine.db_path)
             try:
                 if job.kind == "ocr":
-                    with db.conn:
-                        result = ocr.backfill(db, progress=on_progress, checkpoint=checkpoint)
+                    result = ocr.backfill(db, progress=on_progress, checkpoint=checkpoint)
                     if result.get("error"):
-                        raise RuntimeError("无法加载 OCR，请检查可选依赖和模型。" + result["error"])
+                        raise RuntimeError("无法加载图片文字识别组件：" + result["error"])
+                    result["restored"] = restore_textless(
+                        db, db.get_kv("model") or config.MODEL_NAME, checkpoint) if result["available"] else 0
+                    if result["restored"]:
+                        self.engine.invalidate()
+                        faces_pending = self.engine.people.wants_scan()
                 elif job.kind == "index":
-                    pending = config.AUTO_OCR and ocr.pending_count(db) > 0
+                    pending = config.AUTO_OCR and ocr.is_available() and ocr.pending_count(db) > 0
             finally:
                 db.conn.close()
             if job.kind == "index":

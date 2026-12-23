@@ -20,6 +20,7 @@ from .metadata import (
 )
 from .ocr import backfill as ocr_backfill, pending_count as ocr_pending_count
 from .places import resolve as resolve_place
+from .proc import HIDDEN
 from .screen import ScreenDetector
 
 
@@ -73,13 +74,13 @@ def extract_frames(path: Path, duration: float | None, *, width: int = 448,
         convert = jpeg_frame_filter(width)
         cmd = [ffmpeg, "-v", "error", "-i", str(path), "-vf", f"fps=1/{interval:.3f},{convert}",
                "-frames:v", str(max_frames), f"{td}/f_%04d.jpg"]
-        subprocess.run(cmd, check=True, timeout=120, stdin=subprocess.DEVNULL)
+        subprocess.run(cmd, check=True, timeout=120, stdin=subprocess.DEVNULL, **HIDDEN)
         files = sorted(Path(td).glob("f_*.jpg"))
         if not files:  # very short clip: grab the first frame
             subprocess.run(
                 [ffmpeg, "-v", "error", "-i", str(path), "-vf", convert,
                  "-frames:v", "1", f"{td}/f_0001.jpg"],
-                check=True, timeout=120, stdin=subprocess.DEVNULL,
+                check=True, timeout=120, stdin=subprocess.DEVNULL, **HIDDEN,
             )
             files = sorted(Path(td).glob("f_*.jpg"))
         for i, f in enumerate(files):
@@ -148,6 +149,37 @@ def _run_ocr(db: DB, stats: dict, emit: Callable[[dict], None]) -> None:
     elif result.get("processed"):
         print(f"  OCR {result['processed']} screen/document images, "
               f"{result['with_text']} with text", flush=True)
+
+
+def restore_textless(db: DB, model_name: str, checkpoint: Callable[[], None] = lambda: None) -> int:
+    """Return photos to normal search that looked like a screenshot or document but contain no text.
+
+    The visual filter is a guess; OCR is the evidence. Such photos have no stored vector, so they
+    are embedded again here.
+    """
+    rows = db.conn.execute(
+        "SELECT m.id, m.path FROM media m JOIN ocr_text o ON o.media_id=m.id "
+        "WHERE m.is_screen=1 AND m.kind='photo' AND length(trim(o.text)) < 4 ORDER BY m.id").fetchall()
+    restored = 0
+    for start in range(0, len(rows), 16):
+        checkpoint()
+        items = []
+        for row in rows[start:start + 16]:
+            try:
+                items.append((row["id"], load_image(Path(row["path"]))))
+            except Exception:  # noqa: BLE001 - missing or unreadable: leave as it is
+                continue
+        if not items:
+            continue
+        vecs = get_embedder(model_name).images([im for _, im in items])
+        with db.conn:
+            for (mid, _), vec in zip(items, vecs, strict=True):
+                db.conn.execute("UPDATE media SET is_screen=0 WHERE id=?", (mid,))
+                db.conn.execute("DELETE FROM vectors WHERE media_id=?", (mid,))
+                db.conn.execute("INSERT INTO vectors(media_id,t,vec) VALUES(?,0,?)",
+                                (mid, np.asarray(vec, dtype=np.float32).tobytes()))
+        restored += len(items)
+    return restored
 
 
 def index_folder(root: Path, db: DB, model_name: str = config.MODEL_NAME, batch_size: int = 32,

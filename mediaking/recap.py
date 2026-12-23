@@ -12,6 +12,7 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 from .memories import Memories
 from .metadata import find_ffmpeg, load_image
+from .proc import HIDDEN
 
 W, H, FPS = 1280, 720, 24
 FONT_CANDIDATES = [
@@ -108,7 +109,7 @@ def render_recap(mem: Memories, year: int, out: Path, seconds: float = 3.0, fade
     proc = subprocess.Popen(
         [ffmpeg, "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}", "-r", str(FPS),
          "-i", "-", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "22", "-movflags", "+faststart", str(out)],
-        stdin=subprocess.PIPE,
+        stdin=subprocess.PIPE, **HIDDEN,
     )
 
     def frame(canvas: Image.Image, k: int, n: int, zoom_in: bool) -> np.ndarray:

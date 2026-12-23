@@ -3,7 +3,7 @@
 一句话找到 “三年前在杭州吃火锅的照片”，并自动把相册整理成 **事件 → 旅行 → 年度故事 → 年度回忆视频**。
 **全部在本机运行**：不上传任何照片、不调用任何云端 API，内置模型与离线地名库后即可断网使用。
 
-**[下载 Windows v0.7 安装包](https://github.com/yuanqingfei/meadiaKing/releases/latest)** · **[完整使用说明](docs/USER_GUIDE.md)** · **[大库性能验收](docs/LARGE_LIBRARY.md)** · **[路线图与评测](docs/ROADMAP.md)**
+**[下载 Windows v0.7.1 安装包](https://github.com/yuanqingfei/meadiaKing/releases/latest)** · **[完整使用说明](docs/USER_GUIDE.md)** · **[大库性能验收](docs/LARGE_LIBRARY.md)** · **[路线图与评测](docs/ROADMAP.md)**
 
 ## 核心特性
 
@@ -13,7 +13,7 @@
 - **离线中文地址**：由照片 GPS 得出省 / 市 / 区县 / 乡镇 / 附近村庄（中国含港澳台，按真实行政边界），可搜「江苏丹阳」；按地区、时间、文件夹统计，并导出 Excel。不联网、不改照片。
 - **多格式与相机 RAW**：JPG / PNG / HEIC / TIFF / WebP / AVIF，以及 NEF、CR3、CR2、RAF、DNG、ARW 等相机底片。
 - **独立窗口与后台驻留**：桌面版使用独立窗口，关闭窗口只会收到系统托盘，索引和手机访问继续运行。
-- **屏幕截图自动隔离与可选文字搜索**：复用视觉向量零样本过滤屏幕翻拍、截图与文档，避免污染生活照检索；源码环境可选安装 `.[ocr]` 独立检索图片内文字。
+- **屏幕截图自动隔离与文字搜索**：截图、屏幕翻拍与文档单独存放，不影响生活照检索；内置本地 OCR，可搜索图片里的文字（源码环境需安装 `.[ocr]`）。
 - **私有手机远程与自动入库**：默认仅监听 `127.0.0.1`；可显式开启 `--host` + `--password` 配合 Tailscale 加密直连（支持 HTTP `Range` 视频拖动播放）、后台定时自动增量索引及手机浏览器一键上传。
 - **大库安全与低内存检索**：递归扫描目录、任务暂停/继续/断点续建、同盘移动/改名保留向量、大批量防误删保护、NumPy 内存映射向量检索（10 万级预热 P95 约 133 ms）与 SQLite 完整性校验备份。
 
@@ -21,7 +21,7 @@
 
 ### 方式一：Windows 安装包（推荐普通用户）
 
-1. 前往 [Releases](https://github.com/yuanqingfei/meadiaKing/releases/latest) 下载 **`MediaKing-0.7-win-x64-setup.exe`**（无需管理员权限、无需安装 Python 或联网下载模型）。
+1. 前往 [Releases](https://github.com/yuanqingfei/meadiaKing/releases/latest) 下载 **`MediaKing-0.7.1-win-x64-setup.exe`**（无需管理员权限、无需安装 Python 或联网下载模型）。
    - 已内置无损 FP16 权重 / FP32 推理的 Chinese-CLIP ONNX 模型（与原 PyTorch FP32 余弦相似度 `0.9999997+`）、离线地名库与 FFmpeg。
 2. 安装后双击 **MediaKing**（首次未签名提示 SmartScreen 时选「更多信息 → 仍要运行」），会打开独立应用窗口。
 3. 在右上角 **「相册与索引」** 中填写本机照片目录，开始建立索引。

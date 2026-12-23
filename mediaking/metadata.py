@@ -13,6 +13,8 @@ from pathlib import Path
 
 from PIL import Image, ImageOps
 
+from .proc import HIDDEN
+
 
 def jpeg_frame_filter(width: int) -> str:
     """Convert limited-range video to full-range JPEG before MJPEG encoding."""
@@ -292,7 +294,7 @@ def _probe_from_ffprobe_json(info: dict) -> dict:
 def _probe_with_ffmpeg(path: Path, ffmpeg: str) -> dict | None:
     out = subprocess.run(
         [ffmpeg, "-hide_banner", "-nostdin", "-i", str(path)],
-        timeout=30, capture_output=True, text=True, encoding="utf-8", errors="replace",
+        timeout=30, capture_output=True, text=True, encoding="utf-8", errors="replace", **HIDDEN,
     )
     if not out.stderr:
         return None
@@ -336,7 +338,7 @@ def read_video_meta(path: Path) -> MediaMeta:
         try:
             out = subprocess.run(
                 [ffprobe, "-v", "error", "-print_format", "json", "-show_format", "-show_streams", str(path)],
-                timeout=30, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                timeout=30, capture_output=True, text=True, encoding="utf-8", errors="replace", **HIDDEN,
             )
             if out.returncode == 0:
                 info = _probe_from_ffprobe_json(json.loads(out.stdout or "{}"))
