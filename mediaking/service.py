@@ -537,7 +537,8 @@ class MediaService:
             return None
         db = DB(self.engine.db_path)
         try:
-            pending = place_report.pending_count(db) + place_report.altitude_pending(db)
+            pending = place_report.pending_count(db) + place_report.canada_pending(db) \
+                + place_report.altitude_pending(db)
         finally:
             db.conn.close()
         if not pending:

@@ -138,6 +138,48 @@ def _backfill_altitudes(db: DB, stats: dict, progress, checkpoint) -> None:
             progress({"stage": "altitudes", "done": done, "total": max(total, done)})
 
 
+_CANADA = ("FROM media WHERE place_source IN ('city','near','none') AND kind IN ('photo','video') "
+           "AND lat BETWEEN ? AND ? AND lon BETWEEN ? AND ?")
+CANADA_DONE = "places_canada"
+
+
+def canada_pending(db: DB) -> int:
+    """Files from before Canadian borders were included, labelled with the nearest town. Asked once."""
+    from .places import CANADA_BOX
+
+    if db.get_kv(CANADA_DONE):
+        return 0
+    return db.conn.execute(f"SELECT COUNT(*) {_CANADA}", CANADA_BOX).fetchone()[0]
+
+
+def _upgrade_canada(db: DB, stats: dict, progress, checkpoint) -> None:
+    """Works from the stored coordinates; photos are not opened and may be on an unplugged drive.
+    A point the borders do not cover (the United States, open water) keeps the address it has."""
+    from .places import CANADA_BOX, COLUMNS, get_places
+
+    total = canada_pending(db)
+    last = done = 0
+    while total:
+        checkpoint()
+        rows = db.conn.execute(f"SELECT id,lat,lon {_CANADA} AND id>? ORDER BY id LIMIT 500", (*CANADA_BOX, last)).fetchall()
+        if not rows:
+            break
+        last = rows[-1]["id"]
+        done += len(rows)
+        updates = []
+        for r in rows:
+            place = get_places().lookup(r["lat"], r["lon"])
+            if place:
+                updates.append([place[k] for k in COLUMNS] + [r["id"]])
+        with db.conn:
+            db.conn.executemany(f"UPDATE media SET {','.join(k + '=?' for k in COLUMNS)} WHERE id=?", updates)
+        stats["processed"] += len(updates)
+        stats["located"] += len(updates)
+        if progress is not None:
+            progress({"stage": "places", "done": done, "total": max(total, done)})
+    db.set_kv(CANADA_DONE, "1")
+
+
 def backfill(db_path: Path, progress=None, checkpoint=lambda: None) -> dict:
     """Addresses for media indexed by an older version. Coordinates are already stored, so photos
     are opened only when they have none, to look for an address saved inside the file."""
@@ -181,6 +223,7 @@ def backfill(db_path: Path, progress=None, checkpoint=lambda: None) -> dict:
             done += len(rows)
             if progress is not None:
                 progress({"stage": "places", "done": done, "total": max(total, done)})
+        _upgrade_canada(db, stats, progress, checkpoint)
         _backfill_altitudes(db, stats, progress, checkpoint)
         return stats
     finally:

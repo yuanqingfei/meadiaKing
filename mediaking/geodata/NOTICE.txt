@@ -1,9 +1,9 @@
-places_cn.bin contains simplified administrative borders and settlement names for China (including
-Hong Kong, Macau and Taiwan), derived from the Overture Maps "divisions" theme.
+places_cn.bin and places_ca.bin contain simplified administrative borders and settlement names for
+China (including Hong Kong, Macau and Taiwan) and Canada, derived from the Overture Maps "divisions" theme.
 
 (c) OpenStreetMap contributors, Overture Maps Foundation.
 Available under the Open Database License (ODbL) 1.0: https://opendatacommons.org/licenses/odbl/1-0/
 
-This file is a derivative database and stays under the ODbL. It can be rebuilt with
-scripts/geo/fetch_sources.py and scripts/geo/build_places.py from the MediaKing repository.
+These files are derivative databases and stay under the ODbL. They can be rebuilt with
+scripts/geo/fetch_sources.py and scripts/geo/build_places.py / build_canada.py from the MediaKing repository.
 The borders are simplified for looking up photo addresses and are not an authoritative map.
