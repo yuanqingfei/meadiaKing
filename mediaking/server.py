@@ -271,7 +271,8 @@ class MediaKingRequestHandler(BaseHTTPRequestHandler):
             routes = (
                 "/api/login", "/api/logout", "/api/upload",
                 "/api/search", "/api/search-text", "/api/index", "/api/ocr",
-                "/api/jobs/control", "/api/settings/auto-index", "/api/shutdown",
+                "/api/jobs/control", "/api/settings/auto-index",
+                "/api/fs/pick-native", "/api/shutdown",
             )
             if path not in routes:
                 raise ServiceError("not_found", "接口不存在", 404)
@@ -317,6 +318,12 @@ class MediaKingRequestHandler(BaseHTTPRequestHandler):
                 folders = body.get("folders", body.get("folder"))
                 job = service.start_index(folders)
                 self._send_json(202, {"job": job})
+            elif path == "/api/fs/pick-native":
+                if not self._is_loopback_client():
+                    raise ServiceError("forbidden_remote_picker", "远程访问不支持弹出本机系统选择框，请在列表点选或直接输入路径", 403)
+                from .fs_browser import pick_folder_native
+
+                self._send_json(200, pick_folder_native(body.get("initial_dir")))
             else:  # /api/shutdown — lets the local windowed app be stopped from its own UI
                 if not self._is_loopback_client():
                     raise ServiceError("forbidden_remote_shutdown", "远程连接时不允许关闭主机服务", 403)
@@ -354,6 +361,20 @@ class MediaKingRequestHandler(BaseHTTPRequestHandler):
         elif path == "/api/stats":
             self._require_auth()
             self._send_json(200, service.stats())
+        elif path == "/api/fs/roots":
+            self._require_auth()
+            from .fs_browser import list_roots
+
+            self._send_json(200, {
+                "roots": list_roots(),
+                "native_picker": self._is_loopback_client() and sys.platform in ("win32", "darwin"),
+            })
+        elif path == "/api/fs/list":
+            self._require_auth()
+            from .fs_browser import list_directory
+
+            target = (qs.get("path") or [None])[0]
+            self._send_json(200, list_directory(target))
         elif path == "/api/jobs/current":
             self._require_auth()
             self._send_json(200, service.queue_status())

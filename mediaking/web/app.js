@@ -28,6 +28,9 @@
     searchHits: [],
     ocrHits: [],
     gallery: null,
+    pickerCurrent: "",
+    pickerParent: null,
+    pickerNativeAvailable: false,
   };
 
   // ---------------------------------------------------------------- utilities
@@ -756,6 +759,141 @@
     if (!dialog.open) dialog.showModal();
   }
 
+  // ---------------------------------------------------------------- folder picker dialog
+  function renderPickerRoots(roots) {
+    const wrap = $id("pickerRoots");
+    wrap.replaceChildren();
+    for (const item of roots || []) {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "chip";
+      chip.textContent = item.label;
+      chip.title = item.path;
+      chip.dataset.path = item.path;
+      chip.addEventListener("click", () => browsePickerDir(item.path));
+      wrap.appendChild(chip);
+    }
+  }
+
+  function highlightActivePickerRoot(current) {
+    document.querySelectorAll("#pickerRoots .chip").forEach((chip) => {
+      chip.classList.toggle("active", chip.dataset.path === current);
+    });
+  }
+
+  async function browsePickerDir(targetPath = "") {
+    const status = $id("pickerStatus");
+    const list = $id("pickerDirList");
+    status.textContent = "正在读取文件夹…";
+    try {
+      const qs = targetPath && targetPath.trim()
+        ? `?path=${encodeURIComponent(targetPath.trim())}`
+        : "";
+      const data = await requestJson(`/api/fs/list${qs}`);
+      state.pickerCurrent = data.current || "";
+      state.pickerParent = data.parent || null;
+      $id("pickerPathInput").value = state.pickerCurrent;
+      $id("pickerUpBtn").disabled = !state.pickerParent;
+      highlightActivePickerRoot(state.pickerCurrent);
+
+      const count = Number(data.direct_media_count || 0);
+      const countText = data.count_capped ? `${count}+` : String(count);
+      status.textContent = `当前目录直接包含 ${countText} 个媒体文件（点击“添加此路径”后会递归扫描所有子目录）`;
+
+      list.replaceChildren();
+      const dirs = Array.isArray(data.dirs) ? data.dirs : [];
+      if (!dirs.length) {
+        const empty = document.createElement("div");
+        empty.className = "picker-empty";
+        empty.textContent = "此目录下没有子文件夹，可直接点击下方“添加此路径”。";
+        list.appendChild(empty);
+        return;
+      }
+      const frag = document.createDocumentFragment();
+      for (const d of dirs) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "picker-dir-item";
+        btn.setAttribute("role", "option");
+        btn.title = d.path;
+        const icon = document.createElement("span");
+        icon.className = "picker-dir-icon";
+        icon.setAttribute("aria-hidden", "true");
+        icon.textContent = "▸";
+        const name = document.createElement("span");
+        name.className = "picker-dir-name";
+        name.textContent = d.name;
+        btn.append(icon, name);
+        btn.addEventListener("click", () => browsePickerDir(d.path));
+        frag.appendChild(btn);
+      }
+      list.appendChild(frag);
+    } catch (err) {
+      status.textContent = err.message || "无法读取该路径";
+      showToast(err.message || "无法读取该路径", true);
+    }
+  }
+
+  async function openFolderPicker() {
+    const dialog = $id("folderPickerDialog");
+    if (!dialog.open) dialog.showModal();
+    const firstExisting = $id("folderInput").value
+      .split(/\r?\n/)
+      .map((l) => l.trim().replace(/^"|"$/g, ""))
+      .find(Boolean) || "";
+    try {
+      const info = await requestJson("/api/fs/roots");
+      renderPickerRoots(info.roots || []);
+      state.pickerNativeAvailable = Boolean(info.native_picker);
+      $id("pickerNativeBtn").hidden = !state.pickerNativeAvailable;
+    } catch (err) {
+      showToast(err.message || "读取目录列表失败", true);
+    }
+    await browsePickerDir(firstExisting);
+  }
+
+  async function pickNativeFolder() {
+    const btn = $id("pickerNativeBtn");
+    btn.disabled = true;
+    try {
+      const data = await postJson("/api/fs/pick-native", {
+        initial_dir: state.pickerCurrent || $id("pickerPathInput").value || null,
+      });
+      if (data && data.path) {
+        await browsePickerDir(data.path);
+      }
+    } catch (err) {
+      showToast(err.message || "系统选择窗口打开失败", true);
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  function commitPickedFolder(startNow) {
+    const chosen = ($id("pickerPathInput").value || state.pickerCurrent || "")
+      .trim()
+      .replace(/^"|"$/g, "");
+    if (!chosen) {
+      showToast("请先点选或粘贴一个文件夹路径。", true);
+      $id("pickerPathInput").focus();
+      return;
+    }
+    const field = $id("folderInput");
+    const lines = field.value
+      .split(/\r?\n/)
+      .map((l) => l.trim().replace(/^"|"$/g, ""))
+      .filter(Boolean);
+    if (!lines.includes(chosen)) lines.push(chosen);
+    field.value = lines.join("\n");
+    try { localStorage.setItem("mediaking.lastFolders", field.value); } catch (_err) { /* ignore */ }
+    $id("folderPickerDialog").close();
+    if (startNow) {
+      startIndex();
+    } else {
+      showToast(`已添加：${chosen}`);
+    }
+  }
+
   function statsLine(stats) {
     const parts = [];
     const photos = stats.photos || 0;
@@ -1203,7 +1341,29 @@
     $id("logoutBtn").addEventListener("click", handleLogout);
 
     $id("openIndexBtn").addEventListener("click", openIndexDialog);
-    $id("emptyIndexBtn").addEventListener("click", openIndexDialog);
+    $id("emptyIndexBtn").addEventListener("click", () => {
+      openIndexDialog();
+      openFolderPicker();
+    });
+    $id("openFolderPickerBtn").addEventListener("click", openFolderPicker);
+    $id("closePickerBtn").addEventListener("click", () => $id("folderPickerDialog").close());
+    $id("pickerCancelBtn").addEventListener("click", () => $id("folderPickerDialog").close());
+    $id("pickerUpBtn").addEventListener("click", () => {
+      if (state.pickerParent) browsePickerDir(state.pickerParent);
+    });
+    $id("pickerGoBtn").addEventListener("click", () => browsePickerDir($id("pickerPathInput").value));
+    $id("pickerPathInput").addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        browsePickerDir($id("pickerPathInput").value);
+      }
+    });
+    $id("pickerNativeBtn").addEventListener("click", pickNativeFolder);
+    $id("pickerAddBtn").addEventListener("click", () => commitPickedFolder(false));
+    $id("pickerAddAndStartBtn").addEventListener("click", () => commitPickedFolder(true));
+    $id("folderPickerDialog").addEventListener("click", (ev) => {
+      if (ev.target === $id("folderPickerDialog")) $id("folderPickerDialog").close();
+    });
     $id("closeIndexBtn").addEventListener("click", () => $id("indexDialog").close());
     $id("startIndexBtn").addEventListener("click", startIndex);
     $id("startOcrBtn").addEventListener("click", async () => {

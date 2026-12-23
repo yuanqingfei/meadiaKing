@@ -174,7 +174,10 @@
         <button type="button" class="icon-btn" id="closeIndexBtn" aria-label="关闭">✕</button>
       </header>
 
-      <label class="field-label" for="folderInput">照片文件夹 <span class="muted">（每行一个绝对路径）</span></label>
+      <div class="field-label-row">
+        <label class="field-label" for="folderInput">照片文件夹 <span class="muted">（支持点选文件夹或直接复制粘贴路径，每行一个）</span></label>
+        <button class="btn btn-ghost btn-sm" id="openFolderPickerBtn" type="button">选择文件夹…</button>
+      </div>
       <textarea id="folderInput" rows="4" spellcheck="false"
                 placeholder="C:\Users\你的名字\Pictures"></textarea>
       <div class="dialog-actions">
@@ -211,6 +214,39 @@
       <div class="dialog-note">
         <p>索引只把元数据与向量写入本机 SQLite：<code id="dbInfo">—</code></p>
         <p>首次索引会下载 Chinese-CLIP 模型与离线地名库，时间取决于网络与照片数量；之后可完全离线使用。视频索引默认使用随依赖安装的 imageio-ffmpeg（也支持系统 ffmpeg）。</p>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="folderPickerDialog" class="dialog picker-dialog" aria-labelledby="pickerTitle">
+    <div class="dialog-inner">
+      <header class="dialog-head">
+        <div>
+          <h2 id="pickerTitle">选择照片或视频文件夹</h2>
+          <p class="muted">可点选下方文件夹获取绝对路径，也可直接在路径框中复制粘贴。</p>
+        </div>
+        <button type="button" class="icon-btn" id="closePickerBtn" aria-label="关闭">✕</button>
+      </header>
+
+      <div class="picker-roots" id="pickerRoots" aria-label="快捷目录"></div>
+
+      <div class="picker-path-row">
+        <button class="btn btn-ghost btn-sm" id="pickerUpBtn" type="button" title="返回上一级文件夹">↑ 上一级</button>
+        <input id="pickerPathInput" type="text" spellcheck="false"
+               placeholder="可在此粘贴文件夹完整路径，如 D:\照片视频">
+        <button class="btn btn-ghost btn-sm" id="pickerGoBtn" type="button">跳转</button>
+        <button class="btn btn-ghost btn-sm" id="pickerNativeBtn" type="button" hidden>系统窗口选择…</button>
+      </div>
+
+      <p id="pickerStatus" class="picker-status muted"></p>
+      <div id="pickerDirList" class="picker-dir-list" role="listbox" aria-label="子文件夹列表"></div>
+
+      <div class="picker-footer">
+        <button class="btn btn-quiet" id="pickerCancelBtn" type="button">取消</button>
+        <div class="picker-footer-actions">
+          <button class="btn btn-ghost" id="pickerAddBtn" type="button">添加此路径</button>
+          <button class="btn btn-primary" id="pickerAddAndStartBtn" type="button">添加并立即开始索引</button>
+        </div>
       </div>
     </div>
   </dialog>
