@@ -427,17 +427,17 @@ class MediaService:
             raise ServiceError("no_folders", "请至少填写一个照片文件夹")
 
         with self._lock:
-            return self._enqueue("index", cleaned)
+            return self._enqueue("index", cleaned, resume=True)
 
     def start_ocr(self):
         with self._lock:
-            return self._enqueue("ocr", [])
+            return self._enqueue("ocr", [], resume=True)
 
     def start_faces(self):
         """Opt in to people recognition and scan everything not scanned yet."""
         self.engine.people.enable()
         with self._lock:
-            return self._enqueue("faces", [])
+            return self._enqueue("faces", [], resume=True)
 
     def clear_faces(self) -> dict:
         with self._lock:
@@ -540,10 +540,14 @@ class MediaService:
         finally:
             tmp_path.unlink(missing_ok=True)
 
-    def _enqueue(self, kind, folders, *, auto: bool = False, min_file_age: float = 0.0):
+    def _enqueue(self, kind, folders, *, auto: bool = False, min_file_age: float = 0.0,
+                 resume: bool = False):
+        """Queue a job once. ``resume``: the user pressed start, so continue a paused twin."""
         for old in self._jobs.values():
             if (old.kind == kind and old.folders == folders and old.state not in _TERMINAL
                     and old.state != "cancelling"):
+                if resume and old.state == "paused":
+                    return self.control_job(old.id, "resume")
                 return old.to_dict()
         now = _now_iso()
         job = Job(uuid.uuid4().hex[:12], "queued", folders, now, now,
@@ -765,7 +769,7 @@ class MediaService:
             elif stage == "face_model":
                 text = "正在下载人脸模型…"
             elif stage == "scanning":
-                text = f"正在扫描文件 ({p.get('scanned', 0)})"
+                text = f"正在清点文件，已发现 {p.get('scanned', 0)} 个（尚未索引）"
             else:
                 text = "后台索引进行中…"
             return {

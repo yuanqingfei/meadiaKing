@@ -982,7 +982,8 @@
     const active = isActive(job);
     const p = job.progress || {};
     $id("startIndexBtn").disabled = false;
-    $id("startIndexBtn").textContent = active ? "加入队列" : "开始索引 / 更新";
+    $id("startIndexBtn").textContent = job.state === "paused" && job.kind === "index"
+      ? "继续索引" : (active ? "加入队列" : "开始索引 / 更新");
     $id("openIndexBtn").textContent = active ? "索引进行中…" : "相册与索引";
 
     let label = "";
@@ -999,10 +1000,10 @@
           detail = `准备处理：${p.folder || ""}`;
           break;
         case "scanning":
-          detail = `正在扫描，已发现 ${p.scanned} 个媒体文件`;
+          detail = `第 1 步 / 共 2 步：正在清点文件，已发现 ${p.scanned} 个（尚未开始索引，此时中断不会保留进度）`;
           break;
         case "scan":
-          detail = `已扫描 ${p.scanned ?? 0} 个文件，待处理 ${p.pending ?? 0} 个`;
+          detail = `共 ${p.scanned ?? 0} 个文件，其中 ${Math.max(0, (p.scanned ?? 0) - (p.pending ?? 0))} 个无需处理，待索引 ${p.pending ?? 0} 个`;
           if (p.removed) detail += `，清理 ${p.removed} 条已删除记录`;
           detail += (p.pending === 0)
             ? "。没有新增或变更。"
@@ -1010,15 +1011,15 @@
           break;
         case "photos":
           pct = p.total ? (Number(p.done) / Number(p.total)) * 100 : null;
-          detail = `正在处理照片 ${p.done ?? 0} / ${p.total ?? 0}`;
+          detail = `第 2 步：正在索引照片 ${p.done ?? 0} / ${p.total ?? 0}${savedNote}`;
           break;
         case "videos":
           pct = p.total ? (Number(p.done) / Number(p.total)) * 100 : null;
-          detail = `正在处理视频 ${p.done ?? 0} / ${p.total ?? 0}`;
+          detail = `第 2 步：正在索引视频 ${p.done ?? 0} / ${p.total ?? 0}${savedNote}`;
           break;
         case "audio":
           pct = p.total ? (Number(p.done) / Number(p.total)) * 100 : null;
-          detail = `正在处理音频 ${p.done ?? 0} / ${p.total ?? 0}`;
+          detail = `第 2 步：正在索引音频 ${p.done ?? 0} / ${p.total ?? 0}${savedNote}`;
           break;
         case "ocr":
           pct = p.total ? (Number(p.done) / Number(p.total)) * 100 : null;
@@ -1049,7 +1050,7 @@
 
     if (jobLabels[job.state]) label = jobLabels[job.state];
     if (job.kind !== "index" && job.state === "running") label = `${jobKind(job)}中…`;
-    if (job.state === "paused") detail = "继续后会跳过已经提交的文件。";
+    if (job.state === "paused") detail = "点「继续」接着做，已经索引过的文件会直接跳过。";
     if (job.state === "cancelled") detail = "已保留提交的索引。";
     $id("jobState").textContent = label;
     $id("jobDetail").textContent = detail;
@@ -1063,6 +1064,8 @@
       ? (job.started_at ? `开始于 ${fmtClock(job.started_at)}` : "")
       : (job.finished_at ? `完成于 ${fmtClock(job.finished_at)}` : "");
   }
+
+  const savedNote = "。边处理边保存，中断后可接着做";
 
   const jobLabels = {
     paused: "已暂停", pausing: "正在暂停…", cancelling: "正在取消…", cancelled: "已取消"
