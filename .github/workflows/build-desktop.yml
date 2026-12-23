@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Optional GitHub Release tag (e.g. v0.5) to upload the Windows installer to"
+        description: "Optional GitHub Release tag (e.g. v0.6) to upload the Windows installer to"
         required: false
         default: ""
         type: string
@@ -226,6 +226,18 @@ jobs:
                           pass
           '@ | .venv-pack\Scripts\python.exe -
 
+      - name: Smoke test packaged window, tray and single instance
+        env:
+          SMOKE_SCREENSHOT: desktop.png
+        run: .venv-pack\Scripts\python.exe scripts/smoke_desktop.py dist/MediaKing-win-x64/MediaKing.exe
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: desktop-screenshot
+          path: desktop.png
+          if-no-files-found: ignore
+
       - name: Compute SHA-256 and write step summary
         shell: pwsh
         run: |
@@ -256,7 +268,20 @@ jobs:
           $releases = gh api "repos/${{ github.repository }}/releases" | ConvertFrom-Json
           $existing = $releases | Where-Object { $_.tag_name -eq $tag } | Select-Object -First 1
           if (-not $existing) {
-            gh release create "$tag" --draft --title "MediaKing $tag" --notes "Uploading Windows installer..."
+            $notesFile = "docs/releases/$tag.md"
+            if (Test-Path $notesFile) {
+              $setup = Get-ChildItem "dist\MediaKing-*-win-x64-setup.exe" | Select-Object -First 1
+              $notes = [IO.File]::ReadAllText((Resolve-Path $notesFile))
+              $notes = $notes.Replace("{{FILE}}", $setup.Name)
+              $notes = $notes.Replace("{{MIB}}", [string][math]::Round($setup.Length / 1MB, 1))
+              $notes = $notes.Replace("{{BYTES}}", $setup.Length.ToString("N0", [cultureinfo]::InvariantCulture))
+              $notes = $notes.Replace("{{SHA256}}", (Get-FileHash $setup.FullName -Algorithm SHA256).Hash.ToLower())
+            } else {
+              $notes = "Uploading Windows installer..."
+            }
+            [IO.File]::WriteAllText("$PWD\notes.md", $notes)
+            # Stays a draft until a person has tried the installer and publishes it.
+            gh release create "$tag" --draft --title "MediaKing $tag" --notes-file notes.md
           }
           foreach ($file in Get-ChildItem "dist\MediaKing-*-win-x64-setup.exe*") {
             gh release upload "$tag" $file.FullName --clobber

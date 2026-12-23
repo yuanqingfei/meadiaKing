@@ -168,7 +168,7 @@ def prepare_geonames() -> None:
     except Exception:
         pass
     print("[assets] downloading GeoNames cities15000 ...", flush=True)
-    req = urllib.request.Request(GEONAMES_URL, headers={"User-Agent": "mediaking-build/0.5"})
+    req = urllib.request.Request(GEONAMES_URL, headers={"User-Agent": "mediaking-build"})
     with urllib.request.urlopen(req, timeout=120) as resp:
         payload = resp.read()
     with zipfile.ZipFile(io.BytesIO(payload)) as zf:
@@ -220,6 +220,8 @@ def pyinstaller(no_model: bool, backend: str) -> Path:
 
 
 def write_readme(stage: Path, backend: str = "onnx", onnx_variant: str = "fp16") -> None:
+    from mediaking import __version__
+
     is_mac = sys.platform == "darwin"
     if backend == "onnx":
         if onnx_variant == "fp16":
@@ -230,7 +232,7 @@ def write_readme(stage: Path, backend: str = "onnx", onnx_variant: str = "fp16")
         model_note = "本包已内置 Chinese-CLIP 模型（约 0.75 GB）和离线地名库，可断网使用；内置 ffmpeg 用于视频。"
 
     if is_mac:
-        text = f"""MediaKing v0.5（Intel Mac / macOS x86_64）
+        text = f"""MediaKing v{__version__}（Intel Mac / macOS x86_64）
 
 启动
 1. 解压整个压缩包，得到 MediaKing.app 和这份说明。
@@ -251,15 +253,16 @@ def write_readme(stage: Path, backend: str = "onnx", onnx_variant: str = "fp16")
 - 支持自然语言搜索、分页加载更多、低相关度提示分隔线、折叠连拍与灯箱连拍胶片条。
 """
     else:
-        text = f"""MediaKing v0.5（Windows x64）
+        text = f"""MediaKing v{__version__}（Windows x64）
 
 一、启动与使用
 1. 安装包版：双击桌面或开始菜单中的「MediaKing」图标。
    便携版：解压整个压缩包到任意文件夹（不要只拖出 MediaKing.exe，_internal 与 models 文件夹必须一起保留），然后双击 MediaKing.exe。
-2. 几秒后会自动打开默认浏览器，地址默认 http://127.0.0.1:8765/（若端口被占用则自动换用空闲端口）。
+2. 几秒后会打开独立应用窗口；也可以用浏览器访问 http://127.0.0.1:8765/（若端口被占用则自动换用空闲端口）。
 3. 如果 Windows SmartScreen 弹出提示：点「更多信息」→「仍要运行」。
 4. 在页面右上角「相册与索引」里填写本机照片文件夹（如 D:\\照片视频），点击开始建立索引。
-5. 退出：点页面右上角的「退出」。
+5. 关闭窗口只会收到系统托盘，索引继续；彻底退出：点页面右上角「退出后台」，或右键托盘图标退出。
+6. 从旧版升级：直接运行新安装包，原有索引会保留。
 
 二、手机远程访问（局域网 / Tailscale）与自动增量索引
 如果希望在外面用手机浏览器看照片/视频（支持视频拖动播放、网页上传新拍照片）：

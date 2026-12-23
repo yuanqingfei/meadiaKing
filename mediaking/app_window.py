@@ -116,6 +116,26 @@ def find_app_mode_browser() -> str | None:
     return None
 
 
+def webview2_available() -> bool:
+    """False on Windows without WebView2: pywebview would silently use the IE engine, which cannot run our UI."""
+    if sys.platform != "win32":
+        return True
+    import winreg
+
+    client = r"Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+    for root, path in ((winreg.HKEY_LOCAL_MACHINE, rf"SOFTWARE\WOW6432Node\{client}"),
+                       (winreg.HKEY_LOCAL_MACHINE, rf"SOFTWARE\{client}"),
+                       (winreg.HKEY_CURRENT_USER, rf"SOFTWARE\{client}")):
+        try:
+            with winreg.OpenKey(root, path) as key:
+                version = str(winreg.QueryValueEx(key, "pv")[0])
+                if version and version != "0.0.0.0":
+                    return True
+        except OSError:
+            continue
+    return False
+
+
 def build_app_mode_command(browser_exe: str, url: str) -> list[str]:
     """Return argv for opening ``url`` in a standalone chromeless app window."""
     return [browser_exe, f"--app={url}"]
@@ -133,6 +153,7 @@ class DesktopWindowController:
         notify_minimized: Callable[[str], None] | None = None,
         on_closed_exit: Callable[[], None] | None = None,
         ui_mode: str = "auto",
+        storage_dir: Path | None = None,
     ):
         self.url = url
         self.title = title
@@ -141,6 +162,7 @@ class DesktopWindowController:
         self._on_closed_exit = on_closed_exit
         mode = str(ui_mode or "auto").strip().lower()
         self.ui_mode = mode if mode in ("auto", "window", "browser") else "auto"
+        self._storage_dir = storage_dir
         self._window = None
         self.allow_close = False
         self._notified_minimize = False
@@ -155,7 +177,7 @@ class DesktopWindowController:
             return False
 
     def can_run_native_window(self) -> bool:
-        return self.ui_mode in ("auto", "window") and self.pywebview_available()
+        return self.ui_mode in ("auto", "window") and webview2_available() and self.pywebview_available()
 
     def _on_closing(self) -> bool:
         """Intercept window close: hide to tray while resident mode is active."""
@@ -199,6 +221,11 @@ class DesktopWindowController:
         webbrowser.open(self.url)
         return "browser"
 
+    def window_failed(self) -> None:
+        """The native window could not start: open the UI in Edge / Chrome or the default browser."""
+        self._window = None
+        self.open_or_focus()
+
     def request_close(self) -> None:
         """Allow the native window to exit and destroy it (used on explicit app quit)."""
         self.allow_close = True
@@ -223,4 +250,9 @@ class DesktopWindowController:
             text_select=True,
         )
         self._window.events.closing += self._on_closing
-        webview.start()
+        self._window.events.loaded += lambda: print("[window] page loaded", flush=True)
+        # Keep UI preferences between runs instead of pywebview's default private session.
+        options = {}
+        if self._storage_dir is not None:
+            options = {"private_mode": False, "storage_path": str(self._storage_dir)}
+        webview.start(**options)

@@ -3,7 +3,7 @@
 一句话找到 “三年前在杭州吃火锅的照片”，并自动把相册整理成 **事件 → 旅行 → 年度故事 → 年度回忆视频**。
 **全部在本机运行**：不上传任何照片、不调用任何云端 API，内置模型与离线地名库后即可断网使用。
 
-**[下载 Windows v0.5 安装包](https://github.com/yuanqingfei/meadiaKing/releases/tag/v0.5)** · **[完整使用说明](docs/USER_GUIDE.md)** · **[大库性能验收](docs/LARGE_LIBRARY.md)** · **[路线图与评测](docs/ROADMAP.md)**
+**[下载 Windows v0.6 安装包](https://github.com/yuanqingfei/meadiaKing/releases/latest)** · **[完整使用说明](docs/USER_GUIDE.md)** · **[大库性能验收](docs/LARGE_LIBRARY.md)** · **[路线图与评测](docs/ROADMAP.md)**
 
 ## 核心特性
 
@@ -20,9 +20,9 @@
 
 ### 方式一：Windows 安装包（推荐普通用户）
 
-1. 前往 [Releases](https://github.com/yuanqingfei/meadiaKing/releases/tag/v0.5) 下载 **`MediaKing-0.5-win-x64-setup.exe`**（约 387 MiB，无需管理员权限、无需安装 Python 或联网下载模型）。
+1. 前往 [Releases](https://github.com/yuanqingfei/meadiaKing/releases/latest) 下载 **`MediaKing-0.6-win-x64-setup.exe`**（无需管理员权限、无需安装 Python 或联网下载模型）。
    - 已内置无损 FP16 权重 / FP32 推理的 Chinese-CLIP ONNX 模型（与原 PyTorch FP32 余弦相似度 `0.9999997+`）、离线地名库与 FFmpeg。
-2. 安装后双击 **MediaKing**（首次未签名提示 SmartScreen 时选「更多信息 → 仍要运行」），浏览器自动打开 `http://127.0.0.1:8765/`。
+2. 安装后双击 **MediaKing**（首次未签名提示 SmartScreen 时选「更多信息 → 仍要运行」），会打开独立应用窗口。
 3. 在右上角 **「相册与索引」** 中填写本机照片目录，开始建立索引。
 
 ### 方式二：源码 / Python 虚拟环境（开发者与自定义部署）

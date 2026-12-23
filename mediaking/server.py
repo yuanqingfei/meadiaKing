@@ -741,6 +741,7 @@ def serve_app(*, db_path: str | Path | None = None, port: int = 8765,
         notify_minimized=lambda msg: tray_ctrl.notify(msg) if tray_ctrl is not None else None,
         on_closed_exit=lambda: server.shutdown(),
         ui_mode=ui_mode,
+        storage_dir=data_home / "webview",
     )
     server.on_open_ui = win_ctrl.open_or_focus
 
@@ -759,8 +760,15 @@ def serve_app(*, db_path: str | Path | None = None, port: int = 8765,
             open_ui=lambda: server.on_open_ui(),
             request_quit=quit_all,
         )
-        if tray_ctrl.start_background():
+        try:
+            started = tray_ctrl.start_background()
+        except Exception:  # noqa: BLE001 - the app is still usable without a tray icon
+            traceback.print_exc()
+            started = False
+        if started:
             print("系统托盘驻留已开启：关闭窗口或浏览器不会中断后台索引。", flush=True)
+        else:
+            server.resident_mode = False    # without an icon a hidden window could never come back
 
     try:
         if open_browser and win_ctrl.can_run_native_window():
@@ -771,7 +779,12 @@ def serve_app(*, db_path: str | Path | None = None, port: int = 8765,
                 daemon=True,
             )
             server_thread.start()
-            win_ctrl.run_main_loop()
+            try:
+                win_ctrl.run_main_loop()
+            except Exception:  # noqa: BLE001 - e.g. broken .NET / WebView2: use the browser instead
+                traceback.print_exc()
+                win_ctrl.window_failed()
+                server_thread.join()
             if server.resident_mode and not win_ctrl.allow_close:
                 server_thread.join()
         else:

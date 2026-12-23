@@ -1,0 +1,42 @@
+name: Tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      # Same runtime as the slim installer: no torch / transformers.
+      - name: Install
+        run: |
+          python -m pip install pytest piexif pillow pillow-heif rawpy numpy psutil imageio-ffmpeg onnxruntime onnx pystray pywebview
+          python -m pip install --no-deps -e .
+      - run: python -m pytest -q
+      - name: Desktop window, tray and single instance
+        if: runner.os == 'Windows'
+        env:
+          SMOKE_SCREENSHOT: desktop.png
+        run: python scripts/smoke_desktop.py
+      - uses: actions/upload-artifact@v4
+        if: always() && runner.os == 'Windows'
+        with:
+          name: desktop-screenshot
+          path: desktop.png
+          if-no-files-found: ignore
