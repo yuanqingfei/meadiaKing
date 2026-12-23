@@ -1048,6 +1048,10 @@
           pct = p.total ? (Number(p.done) / Number(p.total)) * 100 : null;
           detail = `正在识别人物 ${p.done ?? 0} / ${p.total ?? 0}（找到 ${p.faces ?? 0} 张人脸）`;
           break;
+        case "altitudes":
+          pct = p.total ? (Number(p.done) / Number(p.total)) * 100 : null;
+          detail = `正在补读照片的海拔 ${p.done ?? 0} / ${p.total ?? 0}`;
+          break;
         case "places":
           pct = p.total ? (Number(p.done) / Number(p.total)) * 100 : null;
           detail = `正在整理照片地点 ${p.done ?? 0} / ${p.total ?? 0}`;
@@ -1100,7 +1104,7 @@
 
   function jobSummary(job) {
     if (job.kind === "places") {
-      return `已整理 ${job.stats.processed} 个文件的地点，其中 ${job.stats.located} 个有地址。`;
+      return `已整理 ${job.stats.processed} 个文件的地点，其中 ${job.stats.located} 个有地址${job.stats.altitudes ? `；补读海拔 ${job.stats.altitudes} 个` : ""}。`;
     }
     if (job.kind === "faces") {
       const s = job.stats;
@@ -1848,6 +1852,7 @@
       const d = state.places;
       let lead = `共 ${d.total.toLocaleString()} 个照片和视频，${d.with_place.toLocaleString()} 个有地点。点一个地区可以直接搜索。`;
       if (d.pending) lead += ` 还有 ${d.pending.toLocaleString()} 个正在整理或原文件不在，稍后再看会更完整。`;
+      if (d.altitude_pending) lead += ` 还有 ${d.altitude_pending.toLocaleString()} 个的海拔正在补读或原文件不在。`;
       $id("placesLead").textContent = lead;
       renderPlaces("regions");
     } catch (err) {

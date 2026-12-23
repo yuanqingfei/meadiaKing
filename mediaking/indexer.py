@@ -54,7 +54,7 @@ def _record(path: Path, kind: str, meta: MediaMeta, gaz: Gazetteer) -> dict:
     return dict(
         path=str(path.resolve()), kind=kind, file_key=_file_key(st), mtime=st.st_mtime, size=st.st_size,
         taken_at=meta.taken_at.isoformat(timespec="seconds"), time_source=meta.time_source,
-        lat=meta.lat, lon=meta.lon, **place,
+        lat=meta.lat, lon=meta.lon, alt=meta.alt, alt_read=1, **place,
         width=meta.width, height=meta.height, duration=meta.duration, camera=meta.camera,
         title=meta.title, artist=meta.artist, album=meta.album,
     )

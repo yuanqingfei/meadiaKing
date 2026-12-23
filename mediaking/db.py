@@ -94,6 +94,11 @@ class DB:
         for col in ("province", "district", "township", "village", "place_source"):
             if col not in cols:
                 self.conn.execute(f"ALTER TABLE media ADD COLUMN {col} TEXT")
+        if "alt" not in cols:
+            self.conn.execute("ALTER TABLE media ADD COLUMN alt REAL")
+        # NULL: the file was indexed before altitudes were read (see mediaking.place_report.backfill).
+        if "alt_read" not in cols:
+            self.conn.execute("ALTER TABLE media ADD COLUMN alt_read INTEGER")
         if "file_key" not in cols:
             self.conn.execute("ALTER TABLE media ADD COLUMN file_key TEXT")
         self.conn.execute("CREATE INDEX IF NOT EXISTS idx_media_file_key ON media(file_key)")

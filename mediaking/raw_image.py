@@ -17,6 +17,7 @@ from pathlib import Path
 from PIL import Image, ImageOps
 
 from . import config
+from .metadata import _altitude
 
 _CANON_CR3_UUID = bytes.fromhex("85c0b687820f11e08111f4ce462b6a48")
 _EXIF_IFD = 0x8769
@@ -75,6 +76,7 @@ def _apply_exif_obj(meta, exif) -> None:
         lon = _dms_to_deg(gps.get(4), gps.get(3))
         if lat is not None and lon is not None and not (lat == 0 and lon == 0):
             meta.lat, meta.lon = lat, lon
+            meta.alt = _altitude(gps.get(6), gps.get(5))
     if not meta.camera:
         cam = " ".join(str(exif.get(t, "")).strip("\x00 ") for t in (271, 272)).strip()
         if cam:
@@ -241,6 +243,7 @@ def read_raw_meta(path: Path):
             lon = _dms_to_deg(gps.get(4), gps.get(3))
             if lat is not None and lon is not None and not (lat == 0 and lon == 0):
                 meta.lat, meta.lon = lat, lon
+                meta.alt = _altitude(gps.get(6), gps.get(5))
     elif ext == ".raf":
         try:
             blob = _extract_raf_jpeg_bytes(path.read_bytes())
