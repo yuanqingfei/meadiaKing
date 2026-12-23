@@ -53,6 +53,52 @@ def polygons(geom):
             yield part
 
 
+def outline(geom, rings: list) -> int:
+    """Append the integer rings of one simplified area; returns how many."""
+    count = 0
+    for poly in polygons(geom):
+        for ring in (poly.exterior, *poly.interiors):
+            xy = np.round(np.asarray(ring.coords)[:, :2] * SCALE).astype(np.int32)
+            xy = xy[np.r_[True, np.any(np.diff(xy, axis=0) != 0, axis=1)]]
+            if len(xy) >= 4:
+                rings.append(xy)
+                count += 1
+    return count
+
+
+def write_places(out: Path, version: str, meta: list, rings: list, spots: list) -> None:
+    """``meta``: (level, country, name, province, city, district, english, ring count) per area;
+    ``spots``: (x, y, name) in 1/SCALE degrees."""
+    spots.sort(key=lambda s: (s[1] // 1000, s[0]))
+    points = np.concatenate(rings)
+    ring_len = [len(r) for r in rings]
+    print(f"rings {len(rings)}  points {len(points)}  settlements {len(spots)}")
+
+    spot_xy = np.array([s[:2] for s in spots], np.int32)
+    delta = points.copy()
+    delta[1:] -= points[:-1]
+    spot_delta = spot_xy.copy()
+    spot_delta[1:] -= spot_xy[:-1]
+    header = {
+        "version": version, "scale": SCALE,
+        "areas": [list(c) for c in zip(*meta)],
+        "arrays": [["ring_len", "<i4", [len(ring_len)]], ["x", "<i4", [len(delta)]], ["y", "<i4", [len(delta)]],
+                   ["spot_x", "<i4", [len(spots)]], ["spot_y", "<i4", [len(spots)]]],
+    }
+    names = "\n".join(s[2] for s in spots).encode("utf-8")
+    header["spot_names_bytes"] = len(names)
+    head = json.dumps(header, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+    def planes(a):          # byte planes compress much better than interleaved integers
+        return np.ascontiguousarray(a, "<i4").view(np.uint8).reshape(-1, 4).T.tobytes()
+
+    payload = (struct.pack("<I", len(head)) + head + planes(ring_len) + planes(delta[:, 0]) + planes(delta[:, 1])
+               + planes(spot_delta[:, 0]) + planes(spot_delta[:, 1]) + names)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_bytes(b"MKPL1\n" + lzma.compress(payload, preset=7))
+    print(f"{out}  {out.stat().st_size / 1e6:.1f} MB (unpacked {len(payload) / 1e6:.0f} MB)")
+
+
 def main() -> int:
     root = Path(__file__).resolve().parents[2]
     raw = Path(sys.argv[1]) if len(sys.argv) > 1 else root / "build_assets" / "geo" / "raw"
@@ -101,7 +147,7 @@ def main() -> int:
     picked.sort(key=lambda p: p[0])
     print("areas per level", Counter((p[1], p[0]) for p in picked))
 
-    meta, rings, ring_len = [], [], []
+    meta, rings = [], []
     for lv in (1, 2, 3, 4):
         group = [p for p in picked if p[0] == lv]
         geoms = shapely.make_valid(from_wkb([p[5] for p in group]))
@@ -113,18 +159,7 @@ def main() -> int:
             flat = [shapely.MultiPolygon(list(polygons(shapely.make_valid(shapely.simplify(g, TOLERANCE[lv]))))) for g in flat]
         print(f"level {lv}: {before} -> {sum(shapely.get_num_coordinates(flat))} points")
         for (_, country, name, parents, en, _), geom in zip(group, flat):
-            count = 0
-            for poly in polygons(geom):
-                for ring in (poly.exterior, *poly.interiors):
-                    xy = np.round(np.asarray(ring.coords)[:, :2] * SCALE).astype(np.int32)
-                    xy = xy[np.r_[True, np.any(np.diff(xy, axis=0) != 0, axis=1)]]
-                    if len(xy) >= 4:
-                        rings.append(xy)
-                        ring_len.append(len(xy))
-                        count += 1
-            meta.append((lv, country, name, *parents, en, count))
-    points = np.concatenate(rings)
-
+            meta.append((lv, country, name, *parents, en, outline(geom, rings)))
     spots = []
     for d in div:
         name = label[d["id"]]
@@ -135,32 +170,7 @@ def main() -> int:
         if d["class"] in ("village", "hamlet") or SETTLEMENT.search(name):
             b = d["bbox"]
             spots.append((round((b["xmin"] + b["xmax"]) / 2 * SCALE), round((b["ymin"] + b["ymax"]) / 2 * SCALE), name))
-    spots.sort(key=lambda s: (s[1] // 1000, s[0]))
-    print(f"rings {len(rings)}  points {len(points)}  settlements {len(spots)}")
-
-    spot_xy = np.array([s[:2] for s in spots], np.int32)
-    delta = points.copy()
-    delta[1:] -= points[:-1]
-    spot_delta = spot_xy.copy()
-    spot_delta[1:] -= spot_xy[:-1]
-    header = {
-        "version": (raw / "overture_release.txt").read_text().strip(), "scale": SCALE,
-        "areas": [list(c) for c in zip(*meta)],
-        "arrays": [["ring_len", "<i4", [len(ring_len)]], ["x", "<i4", [len(delta)]], ["y", "<i4", [len(delta)]],
-                   ["spot_x", "<i4", [len(spots)]], ["spot_y", "<i4", [len(spots)]]],
-    }
-    names = "\n".join(s[2] for s in spots).encode("utf-8")
-    header["spot_names_bytes"] = len(names)
-    head = json.dumps(header, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-
-    def planes(a):          # byte planes compress much better than interleaved integers
-        return np.ascontiguousarray(a, "<i4").view(np.uint8).reshape(-1, 4).T.tobytes()
-
-    payload = (struct.pack("<I", len(head)) + head + planes(ring_len) + planes(delta[:, 0]) + planes(delta[:, 1])
-               + planes(spot_delta[:, 0]) + planes(spot_delta[:, 1]) + names)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_bytes(b"MKPL1\n" + lzma.compress(payload, preset=7))
-    print(f"{out}  {out.stat().st_size / 1e6:.1f} MB (unpacked {len(payload) / 1e6:.0f} MB)")
+    write_places(out, (raw / "overture_release.txt").read_text().strip(), meta, rings, spots)
     return 0
 
 

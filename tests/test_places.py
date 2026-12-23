@@ -62,9 +62,10 @@ def test_border_lookup(lat, lon, province, city, district, township, village):
 
 def test_points_abroad_use_nearest_town_and_say_when_it_is_far():
     assert get_places().lookup(21.525, 107.965) is None              # Móng Cái, 2 km across the border
-    far = resolve(51.1784, -115.5708, None, _Gaz())
+    far = resolve(47.2000, -110.5000, None, _Gaz())
     assert far["place_source"] == "near" and full_address(far) == "Cochrane附近"
-    assert resolve(43.6, -79.4, None, _Gaz(km=2))["place_source"] == "city"
+    assert resolve(43.6, -79.4, None, _Gaz(km=2))["place_source"] == "city"             # on Lake Ontario
+    assert resolve(42.3314, -83.0458, None, _Gaz(km=2))["place_source"] == "city"      # Detroit, not Windsor
 
 
 def test_embedded_address_only_fills_what_borders_cannot():

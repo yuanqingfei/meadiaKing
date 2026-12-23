@@ -10,7 +10,7 @@
 - **中文多维自然语言检索**：同时解析时间（相对日期、单日、年份、农历/公历节日、季节/时段）、地点（GeoNames 离线城市库）、类型（照片 / 视频 / 音频）与画面语义；视频自动抽帧并定位最佳时间点。
 - **友好的结果浏览体验**：显示精确匹配总数，支持「加载更多」分页、低相关度提示分隔线、「折叠连拍」开关与灯箱连拍胶片条，页内灯箱支持 `←` / `→` / `Esc` 浏览。
 - **本地人物识别**：在本机找出照片和视频里的人并自动分组，命名后可直接搜索「妈妈在海边」「去年和小明的视频」；支持合并、移走认错的人脸、隐藏路人。默认关闭，手动开启后才运行，数据可一键清除。
-- **离线中文地址**：由照片 GPS 得出省 / 市 / 区县 / 乡镇 / 附近村庄（中国含港澳台，按真实行政边界），可搜「江苏丹阳」；按地区、时间、文件夹统计，并导出 Excel。不联网、不改照片。
+- **离线中文地址**：由照片 GPS 得出省 / 市 / 区县 / 乡镇 / 附近村庄（中国含港澳台、加拿大，按真实行政边界），可搜「江苏丹阳」；按地区、时间、文件夹统计，并导出 Excel。不联网、不改照片。
 - **多格式与相机 RAW**：JPG / PNG / HEIC / TIFF / WebP / AVIF，以及 NEF、CR3、CR2、RAF、DNG、ARW 等相机底片。
 - **独立窗口与后台驻留**：桌面版使用独立窗口，关闭窗口只会收到系统托盘，索引和手机访问继续运行。
 - **屏幕截图自动隔离与文字搜索**：截图、屏幕翻拍与文档单独存放，不影响生活照检索；内置本地 OCR，可搜索图片里的文字（源码环境需安装 `.[ocr]`）。
@@ -63,7 +63,7 @@ mediaking backup "library-backup.db"                        # 完整性校验快
 | 绝对时间 | 2023年5月 / 2024 / 2023-05 / 2014年5月24日 | 规则解析（含日粒度） |
 | 节日 | 春节 / 中秋（农历表）/ 国庆 / 五一 / 元旦 / 圣诞 | 节日日期窗口 |
 | 季节 / 时段 | 夏天 / 寒假 / 晚上 / 周末 | 月份、小时、星期过滤 |
-| 地点 | 江苏丹阳 / 西湖区 / 吕城镇 / Sanya | 离线行政边界（中国，至村镇）；国外为 GeoNames 最近城镇 |
+| 地点 | 江苏丹阳 / 西湖区 / 吕城镇 / Sanya | 离线行政边界（中国至村镇，加拿大至社区）；其他国家为 GeoNames 最近城镇 |
 | 类型 | 照片 / 视频 / 音频 | EXIF / 文件类型 |
 | 人物 | 妈妈 / 我和小明 | 本地人脸分组 + 你起的名字 |
 | 画面内容 | 吃火锅 / 冰雕 / 海边 / 熊猫 | Chinese-CLIP 图文向量（视频按帧定位最佳时间点） |
@@ -111,4 +111,4 @@ python scripts/build_desktop.py --backend onnx --onnx-variant fp16 --installer -
 
 ## 数据来源
 
-行政区划与村镇名：© OpenStreetMap contributors, Overture Maps Foundation，[ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/)（衍生数据文件 [`places_cn.bin`](mediaking/geodata/places_cn.bin) 同样采用 ODbL，可用 [`scripts/geo`](scripts/geo) 重新生成）。其他地区城镇：[GeoNames](https://www.geonames.org/)，CC BY 4.0。
+行政区划与村镇名：© OpenStreetMap contributors, Overture Maps Foundation，[ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/)（衍生数据文件 [`places_cn.bin`](mediaking/geodata/places_cn.bin)、[`places_ca.bin`](mediaking/geodata/places_ca.bin) 同样采用 ODbL，可用 [`scripts/geo`](scripts/geo) 重新生成）。其他地区城镇：[GeoNames](https://www.geonames.org/)，CC BY 4.0。

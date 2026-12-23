@@ -2,13 +2,14 @@
 """Download the raw open data behind MediaKing's offline place names (developer tool, run rarely).
 
     python -m pip install duckdb
-    python scripts/geo/fetch_sources.py
+    python scripts/geo/fetch_sources.py            # China, into build_assets/geo/raw
+    python scripts/geo/fetch_sources.py CA         # Canada, into build_assets/geo/raw/ca
 
 Sources (both allow redistribution with attribution):
     Overture Maps divisions   ODbL   (c) OpenStreetMap contributors, Overture Maps Foundation
     GeoNames                  CC BY 4.0
 
-Only public data is read; nothing is uploaded. Files land in build_assets/geo/raw (git-ignored).
+Only public data is read; nothing is uploaded. Files land in build_assets/geo (git-ignored).
 Finished files are kept, so an interrupted run can simply be started again.
 """
 from __future__ import annotations
@@ -24,7 +25,8 @@ FALLBACK_RELEASE = "2026-12-16.0"
 STAC = "https://stac.overturemaps.org/catalog.json"
 BUCKET = "s3://overturemaps-us-west-2/release"
 COUNTRIES = ("CN", "TW", "HK", "MO")
-BOX = (73.0, 3.0, 136.0, 54.0)          # lets DuckDB skip the rest of the world
+# Countries and a box around them, which lets DuckDB skip the rest of the world.
+REGIONS = {"CN": (COUNTRIES, (73.0, 3.0, 136.0, 54.0)), "CA": (("CA",), (-142.0, 41.0, -52.0, 84.0))}
 GEONAMES = "https://download.geonames.org/export/dump/"
 GEONAMES_FILES = (*(f"{c}.zip" for c in COUNTRIES), *(f"alternatenames/{c}.zip" for c in COUNTRIES),
                   "admin1CodesASCII.txt", "admin2Codes.txt")
@@ -60,7 +62,7 @@ def latest_release() -> str:
     return FALLBACK_RELEASE
 
 
-def fetch_overture(out: Path, release: str, source: str | None = None) -> None:
+def fetch_overture(out: Path, release: str, source: str | None = None, region: str = "CN") -> None:
     import duckdb
 
     con = duckdb.connect()
@@ -68,8 +70,8 @@ def fetch_overture(out: Path, release: str, source: str | None = None) -> None:
         con.execute("INSTALL httpfs; LOAD httpfs; SET s3_region='us-west-2'")
     con.execute("SET preserve_insertion_order=false")
     base = source or f"{BUCKET}/{release}/theme=divisions"
-    x0, y0, x1, y1 = BOX
-    countries = ",".join(f"'{c}'" for c in COUNTRIES)
+    codes, (x0, y0, x1, y1) = REGIONS[region]
+    countries = ",".join(f"'{c}'" for c in codes)
     for kind in ("division", "division_area"):
         target = out / f"{kind}.parquet"
         if target.is_file():
@@ -95,17 +97,22 @@ def fetch_overture(out: Path, release: str, source: str | None = None) -> None:
 def main() -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    out = root() / "build_assets" / "geo" / "raw"
+    region = sys.argv[1].upper() if len(sys.argv) > 1 else "CN"
+    if region not in REGIONS:
+        raise SystemExit(f"用法：python {Path(__file__).name} [{' | '.join(REGIONS)}]")
+    raw = root() / "build_assets" / "geo" / "raw"
+    out = raw if region == "CN" else raw / region.lower()
     out.mkdir(parents=True, exist_ok=True)
     print(f"保存到 {out}")
-    print("[1/2] GeoNames 村镇地名")
-    for name in GEONAMES_FILES:
-        download(GEONAMES + name, out / "geonames" / name)
+    if region == "CN":
+        print("GeoNames 村镇地名")
+        for name in GEONAMES_FILES:
+            download(GEONAMES + name, out / "geonames" / name)
     release_file = out / "overture_release.txt"
     release = release_file.read_text().strip() if release_file.is_file() else latest_release()
     release_file.write_text(release)
-    print(f"[2/2] Overture 行政区划 {release}")
-    fetch_overture(out, release)
+    print(f"Overture 行政区划 {region} {release}")
+    fetch_overture(out, release, region=region)
     print("全部完成，可以告诉 Claude 了。")
     return 0
 

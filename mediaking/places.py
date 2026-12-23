@@ -1,8 +1,8 @@
 """Offline addresses for photo coordinates: province / city / district / township / nearby village.
 
-China (including Hong Kong, Macau and Taiwan) uses real administrative borders from
-``geodata/places_cn.bin`` (derived from OpenStreetMap / Overture, ODbL). Everywhere else falls
-back to the nearest GeoNames town, marked as approximate when that town is far away.
+China (including Hong Kong, Macau and Taiwan) and Canada use real administrative borders from
+``geodata/places_cn.bin`` / ``places_ca.bin`` (derived from OpenStreetMap / Overture, ODbL).
+Everywhere else falls back to the nearest GeoNames town, marked as approximate when that town is far away.
 No network access, and photos are only ever read.
 """
 from __future__ import annotations
@@ -16,7 +16,11 @@ from pathlib import Path
 
 import numpy as np
 
+from . import places_ca
+
 DATA_FILE = Path(__file__).resolve().parent / "geodata" / "places_cn.bin"
+CANADA_FILE = DATA_FILE.with_name("places_ca.bin")
+CANADA_BOX = (41.0, 84.0, -142.0, -52.0)            # south, north, west, east
 MAGIC = b"MKPL1\n"
 FIELDS = ("province", "city", "district", "township", "village")
 COLUMNS = (*FIELDS, "city_en", "country", "place_source")
@@ -97,9 +101,10 @@ class Places:
     def _find(self, level: int, lat: float, lon: float) -> int | None:
         return next((int(i) for i in self._candidates(level, lat, lon) if self._contains(i, lat, lon)), None)
 
-    def _snap(self, lat: float, lon: float) -> int | None:
-        best, found = SNAP_KM, None
-        for area in self._candidates(3, lat, lon, SNAP_KM / 80):
+    def _snap(self, lat: float, lon: float, limit: float = SNAP_KM) -> int | None:
+        best, found = limit, None
+        pad = limit / 111.2 / max(0.1, float(np.cos(np.radians(lat))))
+        for area in self._candidates(3, lat, lon, pad):
             a = self._rings[self._area_rings[area, 0], 0]
             b = self._rings[self._area_rings[area, 1] - 1, 1]
             x, y = (self._x[a:b] - lon) * np.cos(np.radians(lat)), self._y[a:b] - lat
@@ -108,7 +113,8 @@ class Places:
                 best, found = km, int(area)
         return found
 
-    def village(self, lat: float, lon: float) -> str | None:
+    def village(self, lat: float, lon: float, within: int | None = None) -> str | None:
+        """Nearest settlement, optionally only inside one area (not the one across the river)."""
         pad = VILLAGE_KM / 111.2
         a, b = np.searchsorted(self._sorted_y, (lat - pad, lat + pad))
         idx = self._order[a:b]
@@ -117,8 +123,15 @@ class Places:
         dist = dx * dx + dy * dy
         if not len(dist):
             return None
-        i = int(np.argmin(dist))
-        return self._spot_names[idx[i]] if dist[i] <= pad * pad else None
+        if within is None:
+            i = int(np.argmin(dist))
+            return self._spot_names[idx[i]] if dist[i] <= pad * pad else None
+        for i in np.argsort(dist)[:8]:
+            if dist[i] > pad * pad:
+                break
+            if self._contains(within, float(self._spot_y[idx[i]]), float(self._spot_x[idx[i]])):
+                return self._spot_names[idx[i]]
+        return None
 
     # -------------------------------------------------------------- lookup
     def lookup(self, lat: float, lon: float) -> dict | None:
@@ -163,16 +176,66 @@ class Places:
                 "place_source": "boundary"}
 
 
+class CanadaPlaces(Places):
+    """Same data layout, other levels: 2 = region / county above the municipality, 3 = municipality,
+    4 = part of it. The names in the file are English / French."""
+
+    def __init__(self, path: Path = CANADA_FILE):
+        super().__init__(path)
+
+    def _lookup(self, lat: float, lon: float) -> dict | None:
+        area = self._find(3, lat, lon)
+        if area is None:
+            # On the water: the shore must be close. Outside the country, or at the edge of a
+            # simplified border, almost nothing may be guessed: the other bank is the United States.
+            inland = self._find(1, lat, lon) is not None
+            area = self._snap(lat, lon) if inland else self._snap(lat, lon, 0.1)
+        if area is None:
+            area = self._find(2, lat, lon)
+        if area is None:
+            return None
+        _, name, province, _, district, _ = self._area[area]
+        town = self._find(4, lat, lon)
+        part = self._area[town][1] if town is not None else None
+        village = self.village(lat, lon, within=area)
+        if part == name:
+            part = None
+        if village in (name, part):
+            village = None
+        return {"province": places_ca.shown("province", province, province),
+                "city": places_ca.shown("city", name, province),
+                "district": places_ca.shown("district", district, province),
+                "township": places_ca.shown("township", part, province), "village": village,
+                "city_en": places_ca.fold(name), "country": "CA", "place_source": "boundary"}
+
+
+class Atlas:
+    """One file per country, each read when the first photo from there needs it."""
+
+    def __init__(self):
+        self._loaded: dict[Path, Places] = {}
+
+    def lookup(self, lat: float, lon: float) -> dict | None:
+        south, north, west, east = CANADA_BOX
+        kind, path = ((CanadaPlaces, CANADA_FILE) if south <= lat <= north and west <= lon <= east
+                      else (Places, DATA_FILE))
+        if path not in self._loaded:
+            if not path.is_file():
+                return None
+            self._loaded[path] = kind(path)
+        return self._loaded[path].lookup(lat, lon)
+
+
 _lock = threading.Lock()
-_places: Places | None = None
+_places: Atlas | None = None
 
 
-def get_places() -> Places | None:
+def get_places() -> Atlas | None:
     """Shared instance; ``None`` if the data file is missing (then the old city lookup is used)."""
     global _places
     with _lock:
         if _places is None and DATA_FILE.is_file():
-            _places = Places()
+            _places = Atlas()
         return _places
 
 
@@ -213,6 +276,9 @@ _AMBIGUOUS = {"和平", "平安", "长寿", "永安", "太平", "新城", "城�
 def aliases(field: str, name: str) -> set[str]:
     """Ways people type a place. Short forms that are ordinary words are left out on purpose:
     「朝阳的照片」 usually means sunrise, 「朝阳区」 always means the district."""
+    canadian = places_ca.aliases(field, name)
+    if canadian is not None:
+        return canadian
     names = {name}
     if field in ("province", "city", "district"):
         stem = _SUFFIX.sub("", name)
@@ -239,8 +305,20 @@ def index_names(media) -> dict[str, dict[str, set[str]]]:
     return out
 
 
+def _canadian_address(rec) -> str:
+    """「加拿大安大略省密西沙加（Port Credit附近）」. The region above the city is not part of an address."""
+    text = "加拿大"
+    for value in (rec["province"], rec["city"], rec["township"]):
+        if value:
+            latin_before, latin = text[-1].isascii(), value[0].isascii() or value[0].isalpha() and value[0] < "\u0250"
+            text += (", " if latin_before and latin else " " if latin_before or latin else "") + value
+    return f"{text}（{rec['village']}附近）" if rec["village"] else text
+
+
 def full_address(rec) -> str:
     """「江苏省镇江市丹阳市吕城镇（化龙村附近）」 without repeating a level."""
+    if rec["country"] == "CA" and rec["place_source"] == "boundary":
+        return _canadian_address(rec)
     parts: list[str] = []
     for field in ("province", "city", "district", "township"):
         value = rec[field] or ""
