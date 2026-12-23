@@ -20,10 +20,19 @@ ONNX_DIR = Path(os.environ.get("MEDIAKING_ONNX_DIR", str(HOME / "models" / "onnx
 # filtering. INT8 is faster/smaller but its screen-gate thresholds are still experimental.
 ONNX_VARIANT = os.environ.get("MEDIAKING_ONNX_VARIANT", "fp32").strip().lower()
 
-IMAGE_EXT = {".jpg", ".jpeg", ".png", ".heic", ".heif", ".webp", ".bmp", ".tif", ".tiff"}
+# Local face detection / recognition models (see mediaking.faces).
+FACE_DIR = Path(os.environ.get("MEDIAKING_FACE_DIR", str(HOME / "models" / "face"))).expanduser()
+
+RAW_IMAGE_EXT = {
+    ".nef", ".nrw", ".cr3", ".cr2", ".crw", ".raf", ".dng", ".raw",
+    ".arw", ".srf", ".sr2", ".orf", ".rw2", ".rwl", ".pef", ".srw",
+    ".3fr", ".iiq", ".dcr", ".kdc", ".mrw", ".erf",
+}
+BROWSER_PREVIEW_EXT = {".heic", ".heif", ".tif", ".tiff"} | RAW_IMAGE_EXT
+IMAGE_EXT = {".jpg", ".jpeg", ".png", ".heic", ".heif", ".webp", ".bmp", ".tif", ".tiff", ".avif"} | RAW_IMAGE_EXT
 VIDEO_EXT = {".mp4", ".mov", ".m4v", ".avi", ".mkv", ".3gp", ".webm"}
 AUDIO_EXT = {".mp3", ".m4a", ".aac", ".wav", ".flac", ".ogg", ".oga", ".opus",
-             ".wma", ".aif", ".aiff", ".amr"}
+             ".wma", ".aif", ".aiff", ".amr", ".ac3"}
 
 # Video sampling: one frame every N seconds, capped.
 VIDEO_MIN_INTERVAL = 3.0

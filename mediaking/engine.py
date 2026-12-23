@@ -16,6 +16,7 @@ from . import config
 from .db import DB
 from .indexer import index_folder
 from .metadata import video_capabilities
+from .people import PeopleStore
 from .search import Hit, Library, SearchPage
 
 _STAT_KEYS = ("scanned", "new_or_changed", "photos", "videos", "audios", "skipped", "removed", "scan_errors", "protected", "moved",
@@ -35,6 +36,7 @@ class MediaEngine:
         self._lib_lock = threading.RLock()
         self._index_lock = threading.Lock()
         self._library: Library | None = None
+        self.people = PeopleStore(self.db_path)
 
     # ------------------------------------------------------------------ library
     def _library_locked(self) -> Library:
@@ -60,19 +62,21 @@ class MediaEngine:
     def search(self, text: str, top_k: int = 20, min_score: float | None = None,
                now: datetime | None = None) -> tuple[object, list[Hit]]:
         """Parse + filter + rank. Returns the same ``(Query, hits)`` contract as Library.search."""
+        people = self.people.named_in(text)
         with self._lib_lock:
             lib = self._library_locked()
-            return lib.search(text, top_k=top_k, min_score=min_score, now=now)
+            return lib.search(text, top_k=top_k, min_score=min_score, now=now, people=people)
 
     def search_page(self, text: str, *, offset: int = 0, limit: int = 60,
                     min_score: float | None = None, now: datetime | None = None,
                     collapse_bursts: bool = False) -> SearchPage:
         """Paginated search with optional burst folding and match counts."""
+        people = self.people.named_in(text)
         with self._lib_lock:
             lib = self._library_locked()
             return lib.search_page(
                 text, offset=offset, limit=limit, min_score=min_score,
-                now=now, collapse_bursts=collapse_bursts,
+                now=now, collapse_bursts=collapse_bursts, people=people,
             )
 
     def stats(self) -> dict:

@@ -41,6 +41,7 @@ MODEL_REPO = "OFA-Sys/chinese-clip-vit-base-patch16"
 MODEL_FILES = ("config.json", "preprocessor_config.json", "vocab.txt", "pytorch_model.bin")
 MODEL_SUBDIR = Path("models") / "chinese-clip-vit-base-patch16"
 ONNX_SUBDIR = Path("models") / "onnx"
+FACE_SUBDIR = Path("models") / "face"
 ONNX_COMMON_FILES = ("vocab.txt", "preprocessor_config.json", "config.json")
 GEONAMES_URL = "https://download.geonames.org/export/dump/cities15000.zip"
 
@@ -140,6 +141,15 @@ def prepare_onnx_model(variant: str) -> None:
     print(f"[assets] ONNX ({variant}) -> {dest}  ({size / 1024**2:.0f} MB)")
 
 
+def prepare_face_models() -> tuple[str, ...]:
+    """Download (checksum-verified) YuNet / SFace once into build_assets."""
+    from mediaking.faces import MODELS, download_models
+
+    download_models(ASSETS / FACE_SUBDIR)
+    print(f"[assets] face models -> {ASSETS / FACE_SUBDIR}")
+    return tuple(MODELS)
+
+
 def prepare_geonames() -> None:
     dest = ASSETS / "data" / "cities15000.txt"
     if dest.is_file() and dest.stat().st_size > 1_000_000:
@@ -158,7 +168,7 @@ def prepare_geonames() -> None:
     except Exception:
         pass
     print("[assets] downloading GeoNames cities15000 ...", flush=True)
-    req = urllib.request.Request(GEONAMES_URL, headers={"User-Agent": "mediaking-build/0.5"})
+    req = urllib.request.Request(GEONAMES_URL, headers={"User-Agent": "mediaking-build"})
     with urllib.request.urlopen(req, timeout=120) as resp:
         payload = resp.read()
     with zipfile.ZipFile(io.BytesIO(payload)) as zf:
@@ -178,10 +188,16 @@ def pyinstaller(no_model: bool, backend: str) -> Path:
         "--add-data", f"{ROOT / 'mediaking' / 'web'}{os.pathsep}mediaking/web",
         "--collect-all", "imageio_ffmpeg",
         "--collect-all", "pillow_heif",
+        "--collect-all", "rawpy",
+        "--collect-all", "pystray",
     ]
+    import importlib.util
+    for pkg in ("webview", "pythonnet", "clr_loader"):
+        if importlib.util.find_spec(pkg) is not None:
+            cmd.extend(["--collect-all", pkg])
+    cmd.extend(["--collect-all", "onnxruntime"])   # faces need it with either backend
     if backend == "onnx":
         cmd.extend([
-            "--collect-all", "onnxruntime",
             "--hidden-import", "mediaking.embed_onnx",
             "--hidden-import", "mediaking.clip_processor",
         ])
@@ -204,6 +220,8 @@ def pyinstaller(no_model: bool, backend: str) -> Path:
 
 
 def write_readme(stage: Path, backend: str = "onnx", onnx_variant: str = "fp16") -> None:
+    from mediaking import __version__
+
     is_mac = sys.platform == "darwin"
     if backend == "onnx":
         if onnx_variant == "fp16":
@@ -214,7 +232,7 @@ def write_readme(stage: Path, backend: str = "onnx", onnx_variant: str = "fp16")
         model_note = "本包已内置 Chinese-CLIP 模型（约 0.75 GB）和离线地名库，可断网使用；内置 ffmpeg 用于视频。"
 
     if is_mac:
-        text = f"""MediaKing v0.5（Intel Mac / macOS x86_64）
+        text = f"""MediaKing v{__version__}（Intel Mac / macOS x86_64）
 
 启动
 1. 解压整个压缩包，得到 MediaKing.app 和这份说明。
@@ -235,15 +253,16 @@ def write_readme(stage: Path, backend: str = "onnx", onnx_variant: str = "fp16")
 - 支持自然语言搜索、分页加载更多、低相关度提示分隔线、折叠连拍与灯箱连拍胶片条。
 """
     else:
-        text = f"""MediaKing v0.5（Windows x64）
+        text = f"""MediaKing v{__version__}（Windows x64）
 
 一、启动与使用
 1. 安装包版：双击桌面或开始菜单中的「MediaKing」图标。
    便携版：解压整个压缩包到任意文件夹（不要只拖出 MediaKing.exe，_internal 与 models 文件夹必须一起保留），然后双击 MediaKing.exe。
-2. 几秒后会自动打开默认浏览器，地址默认 http://127.0.0.1:8765/（若端口被占用则自动换用空闲端口）。
+2. 几秒后会打开独立应用窗口；也可以用浏览器访问 http://127.0.0.1:8765/（若端口被占用则自动换用空闲端口）。
 3. 如果 Windows SmartScreen 弹出提示：点「更多信息」→「仍要运行」。
 4. 在页面右上角「相册与索引」里填写本机照片文件夹（如 D:\\照片视频），点击开始建立索引。
-5. 退出：点页面右上角的「退出」。
+5. 关闭窗口只会收到系统托盘，索引继续；彻底退出：点页面右上角「退出后台」，或右键托盘图标退出。
+6. 从旧版升级：直接运行新安装包，原有索引会保留。
 
 二、手机远程访问（局域网 / Tailscale）与自动增量索引
 如果希望在外面用手机浏览器看照片/视频（支持视频拖动播放、网页上传新拍照片）：
@@ -267,7 +286,8 @@ def write_readme(stage: Path, backend: str = "onnx", onnx_variant: str = "fp16")
 - 照片不会上传，也不会被复制；索引只读取原始文件夹。
 - {model_note}
 - 已支持：分页「加载更多」、精确匹配总数、低相关度提示分隔线、折叠连拍与灯箱连拍胶片条、后台定时自动增量索引、手机浏览器上传媒体。
-- 已知限制：年度回忆/人脸尚未接入 Web 界面；屏幕翻拍照片会自动隔离（如需搜索图片内文字请在源码环境安装 .[ocr]）；未签名安装包首次运行可能触发 SmartScreen 提示。
+- 人物识别：点页面右上角「人物」→「开始识别人物」，命名后可搜索「妈妈在海边」。人脸数据只存本机，可一键清除。
+- 已知限制：年度回忆尚未接入 Web 界面；屏幕翻拍照片会自动隔离（如需搜索图片内文字请在源码环境安装 .[ocr]）；未签名安装包首次运行可能触发 SmartScreen 提示。
 """
     (stage / "使用说明.txt").write_text(text, encoding="utf-8")
 
@@ -345,6 +365,7 @@ def main() -> int:
             prepare_onnx_model(args.onnx_variant)
         else:
             prepare_model()
+        face_files = prepare_face_models()
     if not args.no_data:
         prepare_geonames()
 
@@ -359,6 +380,9 @@ def main() -> int:
             )
         else:
             _copy_tree(ASSETS / MODEL_SUBDIR, exe_dir / MODEL_SUBDIR)
+        _copy_selected_files(ASSETS / FACE_SUBDIR, exe_dir / FACE_SUBDIR, face_files)
+        for lic in (ROOT / "packaging" / "licenses").glob("*.txt"):
+            shutil.copy2(lic, exe_dir / FACE_SUBDIR / lic.name)
     if not args.no_data:
         _copy_if_needed(ASSETS / "data" / "cities15000.txt", exe_dir / "data" / "cities15000.txt")
 
@@ -394,7 +418,7 @@ def _copy_selected_files(src: Path, dst: Path, names: tuple[str, ...]) -> None:
             raise SystemExit(f"待拷贝的模型文件缺失: {source}")
         shutil.copy2(source, dst / name)
     size = sum((dst / name).stat().st_size for name in names)
-    print(f"[assets] copied ONNX files ({', '.join(names)}) into {dst}  ({size / 1024**2:.1f} MB)")
+    print(f"[assets] copied model files ({', '.join(names)}) into {dst}  ({size / 1024**2:.1f} MB)")
 
 
 def _copy_tree(src: Path, dst: Path) -> None:

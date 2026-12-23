@@ -293,3 +293,24 @@ def test_http_search_text(monkeypatch, tmp_path):
         server.shutdown()
         server.server_close()
         thread.join(timeout=3)
+
+
+def test_pressing_start_continues_a_paused_job_but_uploads_do_not(tmp_path, monkeypatch):
+    """After a crash the job is paused; 「开始索引」 used to silently do nothing."""
+    folder = tmp_path / "photos"
+    folder.mkdir()
+    service = MediaService(tmp_path / "index.db")
+    calls = []
+    monkeypatch.setattr(service.engine, "index", lambda folders, **kw: calls.append(folders) or {"totals": {}})
+    service._active_job_id = "busy"                       # hold the queue
+    job = service.start_index(str(folder))
+    service.control_job(job["id"], "pause")
+    service._active_job_id = None
+
+    assert service._enqueue("index", job["folders"])["state"] == "paused"   # e.g. upload / auto index
+    assert service.start_index(str(folder))["id"] == job["id"]
+    deadline = time.time() + 5
+    while service.outstanding_jobs() and time.time() < deadline:
+        time.sleep(0.02)
+    assert calls == [job["folders"]]
+    assert service.job_status(job["id"])["state"] == "done"

@@ -61,19 +61,20 @@ def _record(path: Path, kind: str, meta: MediaMeta, gaz: Gazetteer) -> dict:
     )
 
 
-def extract_frames(path: Path, duration: float | None):
+def extract_frames(path: Path, duration: float | None, *, width: int = 448,
+                   max_frames: int = config.VIDEO_MAX_FRAMES):
     """Sample frames from a video with ffmpeg. Returns [(t_seconds, PIL.Image)]."""
     ffmpeg = find_ffmpeg()
     if ffmpeg is None:
         raise RuntimeError("未找到 ffmpeg，无法抽取视频帧")
     interval = config.VIDEO_MIN_INTERVAL
     if duration:
-        interval = max(interval, duration / config.VIDEO_MAX_FRAMES)
+        interval = max(interval, duration / max_frames)
     frames = []
     with tempfile.TemporaryDirectory() as td:
-        convert = jpeg_frame_filter(448)
+        convert = jpeg_frame_filter(width)
         cmd = [ffmpeg, "-v", "error", "-i", str(path), "-vf", f"fps=1/{interval:.3f},{convert}",
-               "-frames:v", str(config.VIDEO_MAX_FRAMES), f"{td}/f_%04d.jpg"]
+               "-frames:v", str(max_frames), f"{td}/f_%04d.jpg"]
         subprocess.run(cmd, check=True, timeout=120, stdin=subprocess.DEVNULL)
         files = sorted(Path(td).glob("f_*.jpg"))
         if not files:  # very short clip: grab the first frame
@@ -84,7 +85,7 @@ def extract_frames(path: Path, duration: float | None):
             )
             files = sorted(Path(td).glob("f_*.jpg"))
         for i, f in enumerate(files):
-            frames.append((i * interval, load_image(f)))
+            frames.append((i * interval, load_image(f, max(512, width))))
     return frames
 
 

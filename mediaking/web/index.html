@@ -21,7 +21,8 @@
       <div class="topbar-actions">
         <span class="local-badge" id="localBadge"><span class="local-dot" aria-hidden="true"></span><span id="localBadgeText">全程本机运行</span></span>
         <button class="btn btn-ghost" id="uploadBtn" type="button" title="从手机或本机上传照片、视频、音频并自动建立索引">上传媒体</button>
-        <input id="uploadInput" type="file" multiple accept="image/*,video/*,audio/*" hidden>
+        <input id="uploadInput" type="file" multiple accept="image/*,video/*,audio/*,.nef,.nrw,.cr3,.cr2,.crw,.raf,.dng,.raw,.arw,.srf,.sr2,.orf,.rw2,.rwl,.pef,.srw,.3fr,.iiq,.dcr,.kdc,.mrw,.erf,.heic,.heif,.avif,.tif,.tiff,.ac3" hidden>
+        <button class="btn btn-ghost" id="openPeopleBtn" type="button">人物</button>
         <button class="btn btn-ghost" id="openIndexBtn" type="button">相册与索引</button>
         <button class="btn btn-quiet" id="logoutBtn" type="button" hidden>退出登录</button>
         <button class="btn btn-quiet" id="quitBtn" type="button" title="停止本地服务并退出">退出</button>
@@ -89,6 +90,8 @@
           </div>
         </div>
       </section>
+
+      <section id="peopleStrip" class="people-strip" aria-label="人物" hidden></section>
 
       <section id="emptyState" class="empty-state" hidden>
         <div class="empty-mark" aria-hidden="true">＋</div>
@@ -174,7 +177,10 @@
         <button type="button" class="icon-btn" id="closeIndexBtn" aria-label="关闭">✕</button>
       </header>
 
-      <label class="field-label" for="folderInput">照片文件夹 <span class="muted">（每行一个绝对路径）</span></label>
+      <div class="field-label-row">
+        <label class="field-label" for="folderInput">照片文件夹 <span class="muted">（支持点选文件夹或直接复制粘贴路径，每行一个）</span></label>
+        <button class="btn btn-ghost btn-sm" id="openFolderPickerBtn" type="button">选择文件夹…</button>
+      </div>
       <textarea id="folderInput" rows="4" spellcheck="false"
                 placeholder="C:\Users\你的名字\Pictures"></textarea>
       <div class="dialog-actions">
@@ -206,12 +212,105 @@
         <span id="autoIndexHint" class="muted">适合配合 Syncthing 或手机上传自动入库</span>
       </div>
 
+      <div id="remoteAccessBox" class="remote-access-box" hidden>
+        <label class="remote-toggle-label">
+          <input type="checkbox" id="remoteEnableToggle">
+          <span>允许手机浏览器访问（同一局域网 / Tailscale，不影响桌面独立窗口）</span>
+        </label>
+        <div class="remote-controls">
+          <input id="remotePasswordInput" type="password" autocomplete="new-password"
+                 placeholder="设置手机访问口令（开启必填）">
+          <button class="btn btn-ghost btn-sm" id="saveRemoteBtn" type="button">保存远程设置</button>
+        </div>
+        <p id="remoteUrlsHint" class="muted remote-urls-hint"></p>
+      </div>
+
       <div id="videoCapability" class="capability-note" hidden></div>
 
       <div class="dialog-note">
         <p>索引只把元数据与向量写入本机 SQLite：<code id="dbInfo">—</code></p>
         <p>首次索引会下载 Chinese-CLIP 模型与离线地名库，时间取决于网络与照片数量；之后可完全离线使用。视频索引默认使用随依赖安装的 imageio-ffmpeg（也支持系统 ffmpeg）。</p>
       </div>
+    </div>
+  </dialog>
+
+  <dialog id="folderPickerDialog" class="dialog picker-dialog" aria-labelledby="pickerTitle">
+    <div class="dialog-inner">
+      <header class="dialog-head">
+        <div>
+          <h2 id="pickerTitle">选择照片或视频文件夹</h2>
+          <p class="muted">可点选下方文件夹获取绝对路径，也可直接在路径框中复制粘贴。</p>
+        </div>
+        <button type="button" class="icon-btn" id="closePickerBtn" aria-label="关闭">✕</button>
+      </header>
+
+      <div class="picker-roots" id="pickerRoots" aria-label="快捷目录"></div>
+
+      <div class="picker-path-row">
+        <button class="btn btn-ghost btn-sm" id="pickerUpBtn" type="button" title="返回上一级文件夹">↑ 上一级</button>
+        <input id="pickerPathInput" type="text" spellcheck="false"
+               placeholder="可在此粘贴文件夹完整路径，如 D:\照片视频">
+        <button class="btn btn-ghost btn-sm" id="pickerGoBtn" type="button">跳转</button>
+        <button class="btn btn-ghost btn-sm" id="pickerNativeBtn" type="button" hidden>系统窗口选择…</button>
+      </div>
+
+      <p id="pickerStatus" class="picker-status muted"></p>
+      <div id="pickerDirList" class="picker-dir-list" role="listbox" aria-label="子文件夹列表"></div>
+
+      <div class="picker-footer">
+        <button class="btn btn-quiet" id="pickerCancelBtn" type="button">取消</button>
+        <div class="picker-footer-actions">
+          <button class="btn btn-ghost" id="pickerAddBtn" type="button">添加此路径</button>
+          <button class="btn btn-primary" id="pickerAddAndStartBtn" type="button">添加并立即开始索引</button>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="peopleDialog" class="dialog people-dialog" aria-labelledby="peopleTitle">
+    <div class="dialog-inner">
+      <header class="dialog-head">
+        <div>
+          <h2 id="peopleTitle">人物</h2>
+          <p id="peopleLead" class="muted"></p>
+        </div>
+        <button type="button" class="icon-btn" id="closePeopleBtn" aria-label="关闭">✕</button>
+      </header>
+
+      <div id="peopleList">
+        <div class="dialog-actions">
+          <button class="btn btn-primary" id="scanPeopleBtn" type="button">开始识别人物</button>
+          <span id="peopleStatus" class="muted" role="status"></span>
+        </div>
+        <div id="peopleGrid" class="people-grid"></div>
+        <button class="btn btn-ghost btn-sm" id="morePeopleBtn" type="button" hidden></button>
+        <div class="people-foot">
+          <button class="btn btn-quiet btn-sm" id="showHiddenBtn" type="button" hidden></button>
+          <button class="btn btn-quiet btn-sm" id="clearPeopleBtn" type="button" hidden>清除所有人物数据</button>
+        </div>
+      </div>
+
+      <div id="personView" hidden>
+        <button class="btn btn-ghost btn-sm" id="personBackBtn" type="button">← 全部人物</button>
+        <form id="personForm" class="person-form">
+          <img id="personCover" class="face-img" alt="">
+          <label class="visually-hidden" for="personName">姓名</label>
+          <input id="personName" type="text" maxlength="40" autocomplete="off" placeholder="这是谁？例如：妈妈、小明">
+          <button class="btn btn-primary btn-sm" type="submit">保存姓名</button>
+          <button class="btn btn-ghost btn-sm" id="personHideBtn" type="button">隐藏</button>
+        </form>
+        <div class="person-tools">
+          <span id="personHint" class="muted">认错了？勾选不是此人的照片，再选择移到哪里。</span>
+          <span id="personMove" class="person-move" hidden>
+            <input id="moveName" list="peopleNames" type="text" maxlength="40" autocomplete="off"
+                   placeholder="正确的姓名（可留空）" aria-label="正确的姓名">
+            <button class="btn btn-primary btn-sm" id="moveBtn" type="button">移走所选</button>
+          </span>
+        </div>
+        <div id="personMedia" class="person-media"></div>
+        <button class="btn btn-ghost btn-sm" id="personMoreBtn" type="button" hidden>加载更多</button>
+      </div>
+      <datalist id="peopleNames"></datalist>
     </div>
   </dialog>
 
@@ -237,6 +336,7 @@
         <span id="galleryBurstLabel" class="gallery-burst-label"></span>
         <div id="galleryBurstStrip" class="gallery-burst-strip" aria-label="同组连拍照片"></div>
       </div>
+      <div id="galleryFaces" class="gallery-faces" aria-label="照片里的人物" hidden></div>
       <footer class="gallery-foot">
         <span>← → 键或两侧按钮切换 · Esc 关闭</span>
         <span id="gallerySource"></span>

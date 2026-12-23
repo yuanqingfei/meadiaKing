@@ -427,11 +427,24 @@ class MediaService:
             raise ServiceError("no_folders", "请至少填写一个照片文件夹")
 
         with self._lock:
-            return self._enqueue("index", cleaned)
+            return self._enqueue("index", cleaned, resume=True)
 
     def start_ocr(self):
         with self._lock:
-            return self._enqueue("ocr", [])
+            return self._enqueue("ocr", [], resume=True)
+
+    def start_faces(self):
+        """Opt in to people recognition and scan everything not scanned yet."""
+        self.engine.people.enable()
+        with self._lock:
+            return self._enqueue("faces", [], resume=True)
+
+    def clear_faces(self) -> dict:
+        with self._lock:
+            if any(j.kind == "faces" and j.state not in _TERMINAL for j in self._jobs.values()):
+                raise ServiceError("job_in_progress", "人物识别正在进行，请先取消任务再清除", 409)
+            self.engine.people.clear()
+        return {"ok": True}
 
     def upload_media(self, filename: str, stream, content_length: int,
                      *, mtime: float | None = None, trigger_index: bool = True,
@@ -527,10 +540,14 @@ class MediaService:
         finally:
             tmp_path.unlink(missing_ok=True)
 
-    def _enqueue(self, kind, folders, *, auto: bool = False, min_file_age: float = 0.0):
+    def _enqueue(self, kind, folders, *, auto: bool = False, min_file_age: float = 0.0,
+                 resume: bool = False):
+        """Queue a job once. ``resume``: the user pressed start, so continue a paused twin."""
         for old in self._jobs.values():
             if (old.kind == kind and old.folders == folders and old.state not in _TERMINAL
                     and old.state != "cancelling"):
+                if resume and old.state == "paused":
+                    return self.control_job(old.id, "resume")
                 return old.to_dict()
         now = _now_iso()
         job = Job(uuid.uuid4().hex[:12], "queued", folders, now, now,
@@ -622,6 +639,7 @@ class MediaService:
                     last_save = now
 
         pending = False
+        faces_pending = False
         result = None
         error = None
         try:
@@ -630,6 +648,8 @@ class MediaService:
                 result = self.engine.index(job.folders, model_name=job.model, progress=on_progress,
                                            checkpoint=checkpoint, defer_ocr=True,
                                            min_file_age=job.min_file_age)
+            elif job.kind == "faces":
+                result = self.engine.people.scan(progress=on_progress, checkpoint=checkpoint)
             db = DB(self.engine.db_path)
             try:
                 if job.kind == "ocr":
@@ -637,10 +657,12 @@ class MediaService:
                         result = ocr.backfill(db, progress=on_progress, checkpoint=checkpoint)
                     if result.get("error"):
                         raise RuntimeError("无法加载 OCR，请检查可选依赖和模型。" + result["error"])
-                else:
+                elif job.kind == "index":
                     pending = config.AUTO_OCR and ocr.pending_count(db) > 0
             finally:
                 db.conn.close()
+            if job.kind == "index":
+                faces_pending = self.engine.people.wants_scan()
         except _Stopped:
             pass
         except BaseException as exc:
@@ -665,6 +687,8 @@ class MediaService:
                 self._jobs[job.id] = self._jobs.pop(job.id)
             if pending and job.state == "done":
                 self._enqueue("ocr", [])
+            if faces_pending and job.state == "done":
+                self._enqueue("faces", [])
             self._save()
             self._dispatch()
 
@@ -706,3 +730,52 @@ class MediaService:
                 return jobs[0]
             last = next(reversed(self._jobs.values()), None)
             return last.to_dict() if last else None
+
+    def has_active_job(self) -> bool:
+        """True when an indexing, OCR, or face scan job is queued or actively running."""
+        with self._lock:
+            return any(j.state in ("running", "queued", "pausing") for j in self._jobs.values())
+
+    def active_status_summary(self) -> dict:
+        """Compact JSON-safe summary for tray tooltip, menu, and close-protection dialogs."""
+        with self._lock:
+            job = None
+            if self._active_job_id and self._active_job_id in self._jobs:
+                job = self._jobs[self._active_job_id]
+            if job is None:
+                job = next((j for j in self._jobs.values() if j.state not in _TERMINAL), None)
+            if job is None:
+                return {"active": False, "paused": False, "job_id": None, "state": "idle", "text": "后台运行中"}
+            p = job.progress or {}
+            stage = p.get("stage")
+            if job.state == "paused":
+                text = "任务已暂停（可继续）"
+            elif job.state == "queued":
+                text = "排队等待索引…"
+            elif job.state == "pausing":
+                text = "正在暂停…"
+            elif job.state == "cancelling":
+                text = "正在取消…"
+            elif stage == "photos":
+                text = f"正在索引照片 {p.get('done', 0)}/{p.get('total', 0)}"
+            elif stage == "videos":
+                text = f"正在索引视频 {p.get('done', 0)}/{p.get('total', 0)}"
+            elif stage == "audio":
+                text = f"正在索引音频 {p.get('done', 0)}/{p.get('total', 0)}"
+            elif stage == "ocr":
+                text = f"正在识别文字 {p.get('done', 0)}/{p.get('total', 0)}"
+            elif stage == "faces":
+                text = f"正在识别人物 {p.get('done', 0)}/{p.get('total', 0)}"
+            elif stage == "face_model":
+                text = "正在下载人脸模型…"
+            elif stage == "scanning":
+                text = f"正在清点文件，已发现 {p.get('scanned', 0)} 个（尚未索引）"
+            else:
+                text = "后台索引进行中…"
+            return {
+                "active": job.state in ("running", "queued", "pausing"),
+                "paused": job.state == "paused",
+                "job_id": job.id,
+                "state": job.state,
+                "text": text,
+            }

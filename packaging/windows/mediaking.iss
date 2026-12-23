@@ -1,5 +1,5 @@
 #ifndef MyAppVersion
-  #define MyAppVersion "0.5"
+  #define MyAppVersion "0.6"
 #endif
 #ifndef MyStageDir
   #define MyStageDir "..\..\dist\MediaKing-win-x64"
@@ -28,12 +28,19 @@ LZMADictionarySize=65536
 WizardStyle=modern
 UninstallDisplayIcon={app}\MediaKing.exe
 DisableProgramGroupPage=yes
+; The app stays in the tray and refuses a normal window close, so upgrades must force it.
+CloseApplications=force
+RestartApplications=no
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+
+[InstallDelete]
+; Remove libraries of the previous version. User data lives in %LOCALAPPDATA%\MediaKing and is not touched.
+Type: filesandordirs; Name: "{app}\_internal"
 
 [Files]
 Source: "{#MyStageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs

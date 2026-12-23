@@ -135,6 +135,10 @@ def _prepare_bundled_assets(app_dir: Path, data_home: Path) -> None:
             for key in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE", "HF_DATASETS_OFFLINE"):
                 os.environ.setdefault(key, "1")
 
+    face_dir = app_dir / "models" / "face"
+    if face_dir.is_dir():
+        os.environ.setdefault("MEDIAKING_FACE_DIR", str(face_dir))
+
     # GeoNames cities15000 is tiny; ship it so the first search never needs the network.
     geo_src = app_dir / "data" / "cities15000.txt"
     geo_dst = data_home / "data" / "cities15000.txt"
@@ -152,6 +156,11 @@ def main(argv: list[str] | None = None) -> int:
     os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
     os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 
+    background = False
+    if args_list == ["--background"]:
+        background = True
+        args_list = []
+
     if args_list:
         _attach_console_or_log(data_home / "mediaking.log")
         _prepare_bundled_assets(app_dir, data_home)
@@ -162,6 +171,12 @@ def main(argv: list[str] | None = None) -> int:
 
     _redirect_streams(data_home / "mediaking.log")
     try:
+        from mediaking.tray import SingleInstanceFile
+
+        # Never run two servers on one index, also not when autostart fires twice.
+        if SingleInstanceFile.try_wake_existing(data_home, open_ui=not background):
+            print("[desktop] MediaKing is already running", flush=True)
+            return 0
         _prepare_bundled_assets(app_dir, data_home)
         from mediaking import config  # imported after env vars are set
 
@@ -173,7 +188,18 @@ def main(argv: list[str] | None = None) -> int:
         )
         if os.environ.get("MEDIAKING_MODEL"):
             print(f"[desktop] model={os.environ['MEDIAKING_MODEL']}", flush=True)
+        from mediaking.app_window import load_server_config
         from mediaking.server import serve_app
+
+        saved_cfg = load_server_config(data_home)
+        if "MEDIAKING_HOST" in os.environ:
+            bind_host = config.BIND_HOST
+        else:
+            bind_host = "0.0.0.0" if (saved_cfg["remote_enabled"] and saved_cfg["password"]) else "127.0.0.1"
+        if "MEDIAKING_PASSWORD" in os.environ:
+            bind_password = config.ACCESS_PASSWORD or None
+        else:
+            bind_password = saved_cfg["password"] if (bind_host != "127.0.0.1" and saved_cfg["password"]) else None
 
         # MEDIAKING_DESKTOP_PORT / MEDIAKING_NO_BROWSER exist for automated smoke tests.
         if "MEDIAKING_DESKTOP_PORT" in os.environ:
@@ -182,13 +208,16 @@ def main(argv: list[str] | None = None) -> int:
             except ValueError:
                 port = 0
         else:
-            port = _pick_desktop_port(config.BIND_HOST, PREFERRED_PORT)
-        open_browser = os.environ.get("MEDIAKING_NO_BROWSER") != "1"
+            port = _pick_desktop_port(bind_host, saved_cfg.get("port") or PREFERRED_PORT)
+        open_browser = (not background) and os.environ.get("MEDIAKING_NO_BROWSER") != "1"
+        use_tray = os.environ.get("MEDIAKING_NO_TRAY") != "1"
+        ui_mode = os.environ.get("MEDIAKING_UI_MODE", "auto")
         auto_mins = config.AUTO_INDEX_MINUTES if "MEDIAKING_AUTO_INDEX_MINUTES" in os.environ else None
         serve_app(
             db_path=None, port=port, open_browser=open_browser,
-            host=config.BIND_HOST, password=config.ACCESS_PASSWORD or None,
+            host=bind_host, password=bind_password,
             allow_no_auth=config.ALLOW_NO_AUTH, auto_index_minutes=auto_mins,
+            tray=use_tray, ui_mode=ui_mode,
         )
         return 0
     except KeyboardInterrupt:

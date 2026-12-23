@@ -47,7 +47,7 @@ def thumb_jpeg(rec: dict, t: float | None = None, size: int = 360) -> bytes:
     except Exception:
         im = Image.new("RGB", (size, size * 3 // 4), (40, 44, 56))
     buf = io.BytesIO()
-    im.save(buf, "JPEG", quality=78)
+    im.save(buf, "JPEG", quality=85 if size >= 1024 else 78)
     return buf.getvalue()
 
 

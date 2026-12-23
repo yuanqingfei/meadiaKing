@@ -123,6 +123,22 @@ def cmd_search_text(args):
         print("    " + h["snippet"])
 
 
+def cmd_faces(args):
+    from .people import PeopleStore
+
+    store = PeopleStore(Path(args.db).expanduser())
+    store.enable()
+
+    def show(event):
+        if event.get("done") and (event["done"] % 50 == 0 or event["done"] == event.get("total")):
+            label = "下载人脸模型" if event["stage"] == "face_model" else "识别人物"
+            print(f"  {label} {event['done']}/{event['total']}", flush=True)
+
+    r = store.scan(progress=show)
+    print(f"处理 {r['processed']} 个文件，找到 {r['faces']} 张人脸，共 {r['people']} 个人物；"
+          "请在网页的「人物」里命名。")
+
+
 def cmd_recap(args):
     from .memories import Memories
     from .recap import render_recap
@@ -153,10 +169,17 @@ def cmd_stats(args):
 def cmd_serve(args):
     from .server import serve_app
     try:
+        open_ui = bool(args.open or args.window or args.browser)
+        if args.browser:
+            ui_mode = "browser"
+        elif args.window:
+            ui_mode = "window"
+        else:
+            ui_mode = "browser"
         serve_app(
-            db_path=args.db, port=args.port, open_browser=args.open,
+            db_path=args.db, port=args.port, open_browser=open_ui,
             host=args.host, password=args.password, allow_no_auth=args.allow_no_auth,
-            auto_index_minutes=args.auto_index_minutes,
+            auto_index_minutes=args.auto_index_minutes, tray=args.tray, ui_mode=ui_mode,
         )
     except ValueError as exc:
         sys.exit(str(exc))
@@ -197,6 +220,9 @@ def main(argv=None):
     s.add_argument("--now", help="pretend current time (ISO), for relative dates in tests")
     s.set_defaults(func=cmd_search)
 
+    s = sub.add_parser("faces", help="find and group people locally (then name them in the web UI)")
+    s.set_defaults(func=cmd_faces)
+
     s = sub.add_parser("search-text", help="search OCR text found in screen/document photos")
     s.add_argument("query")
     s.add_argument("--top", type=int, default=20)
@@ -230,6 +256,9 @@ def main(argv=None):
     s.add_argument("--auto-index-minutes", type=int, default=None,
                    help="periodically scan indexed folders every N minutes (0 disables)")
     s.add_argument("--open", action="store_true", help="open the local URL in the default browser")
+    s.add_argument("--window", action="store_true", help="open in a standalone desktop software window instead of a browser tab")
+    s.add_argument("--browser", action="store_true", help="open in the default web browser")
+    s.add_argument("--tray", action="store_true", help="run with a background resident system tray icon")
     s.set_defaults(func=cmd_serve)
 
     args = p.parse_args(argv)

@@ -1216,3 +1216,188 @@ progress::-moz-progress-bar { background: linear-gradient(90deg, var(--accent), 
 
 #queueList .dialog-actions { border-top: 1px solid var(--line-soft); padding-top: 10px; }
 #queueList span { flex: 1 1 160px; overflow-wrap: anywhere; font-size: 13px; }
+
+.field-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin: 18px 0 8px;
+}
+.field-label-row .field-label { margin: 0; }
+.btn-sm { padding: 6px 12px; font-size: 12.5px; border-radius: 9px; white-space: nowrap; }
+
+.picker-dialog { width: min(720px, calc(100vw - 28px)); }
+.picker-roots {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-top: 16px;
+}
+.picker-roots .chip.active {
+  border-color: rgba(245, 176, 65, 0.72);
+  background: rgba(245, 176, 65, 0.14);
+  color: var(--accent-strong);
+}
+.picker-path-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+}
+#pickerPathInput {
+  flex: 1 1 220px;
+  min-width: 0;
+  height: 36px;
+  padding: 0 11px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #0c1017;
+  color: var(--fg);
+  font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
+  font-size: 12.5px;
+  outline: 0;
+}
+#pickerPathInput:focus {
+  border-color: rgba(245, 176, 65, 0.75);
+  box-shadow: 0 0 0 3px rgba(245, 176, 65, 0.1);
+}
+.picker-status {
+  margin: 10px 2px 6px;
+  font-size: 12px;
+  min-height: 18px;
+}
+.picker-dir-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 300px;
+  min-height: 160px;
+  overflow-y: auto;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #0c1017;
+}
+.picker-dir-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 11px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--fg);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.picker-dir-item:hover {
+  border-color: rgba(245, 176, 65, 0.45);
+  background: #172030;
+}
+.picker-dir-icon { color: var(--accent); flex: 0 0 auto; font-size: 14px; }
+.picker-dir-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.picker-empty {
+  margin: auto;
+  padding: 20px;
+  color: var(--muted);
+  font-size: 12.5px;
+  text-align: center;
+}
+.picker-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line-soft);
+}
+.picker-footer-actions { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
+
+.remote-access-box {
+  margin-top: 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--line-soft);
+  border-radius: 12px;
+  background: rgba(12, 16, 23, 0.55);
+}
+.remote-toggle-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--fg);
+  cursor: pointer;
+}
+.remote-toggle-label input { accent-color: var(--accent); width: 15px; height: 15px; }
+.remote-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
+#remotePasswordInput {
+  flex: 1 1 220px;
+  min-width: 0;
+  height: 34px;
+  padding: 0 11px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: #0c1017;
+  color: var(--fg);
+  font-size: 12.5px;
+  outline: 0;
+}
+#remotePasswordInput:focus {
+  border-color: rgba(245, 176, 65, 0.75);
+  box-shadow: 0 0 0 3px rgba(245, 176, 65, 0.1);
+}
+.remote-urls-hint {
+  margin: 8px 0 0;
+  font-size: 12px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+/* ---------------------------------------------------------------- people */
+.people-strip { display: flex; gap: 8px; margin-top: 18px; padding: 4px 2px 8px; overflow-x: auto; }
+.people-strip .person { flex: 0 0 92px; }
+.people-dialog { width: min(880px, calc(100vw - 28px)); }
+.people-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 10px; margin: 16px 0; }
+.face-img { width: 68px; height: 68px; border-radius: 50%; object-fit: cover; background: var(--line); flex: 0 0 auto; }
+.person {
+  display: flex; flex-direction: column; align-items: center; gap: 3px; min-width: 0;
+  padding: 10px 6px; border: 1px solid transparent; border-radius: 12px;
+  background: none; color: var(--fg); font: inherit; cursor: pointer;
+}
+.person:hover, .person:focus-visible { background: rgba(255, 255, 255, 0.04); border-color: var(--line); }
+.person-name { max-width: 100%; margin-top: 5px; overflow: hidden; font-size: 13.5px; text-overflow: ellipsis; white-space: nowrap; }
+.person.unnamed .person-name { color: var(--muted); }
+.person-count { color: var(--muted); font-size: 12px; }
+.people-foot { display: flex; justify-content: flex-end; gap: 8px; }
+.person-form { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin: 14px 0; }
+.person-form input, .person-move input, .face-chip input {
+  min-width: 0; padding: 8px 11px; border: 1px solid var(--line); border-radius: 9px;
+  background: var(--bg); color: var(--fg); font: inherit; font-size: 14px;
+}
+.person-form input { flex: 1 1 180px; }
+.person-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; min-height: 38px; font-size: 13px; }
+.person-move { display: flex; flex-wrap: wrap; gap: 8px; }
+.person-move[hidden], .gallery-faces[hidden], .people-strip[hidden] { display: none; }
+.person-media { display: grid; grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 10px; margin: 10px 0 14px; }
+.person-tile { position: relative; }
+.person-open { position: relative; display: block; width: 100%; padding: 0; border: 0; border-radius: 10px; overflow: hidden; background: var(--line); cursor: pointer; }
+.person-open > img:first-child { display: block; width: 100%; aspect-ratio: 1; object-fit: cover; }
+.person-open .face-img { position: absolute; right: 6px; bottom: 6px; width: 44px; height: 44px; border: 2px solid var(--panel); }
+.person-tile > input { position: absolute; top: 8px; left: 8px; width: 20px; height: 20px; accent-color: var(--accent); cursor: pointer; }
+.gallery-faces { display: flex; gap: 14px; padding: 8px 18px; overflow-x: auto; }
+.face-chip { display: flex; align-items: center; flex: 0 0 auto; gap: 8px; }
+.face-chip .face-img { width: 40px; height: 40px; }
+.face-chip input { width: 116px; }

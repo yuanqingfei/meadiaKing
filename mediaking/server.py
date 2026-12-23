@@ -26,6 +26,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 from . import __version__, config
+from .people import PeopleError
 from .report import thumb_jpeg
 from .service import MediaService, ServiceError
 
@@ -202,7 +203,7 @@ class MediaKingRequestHandler(BaseHTTPRequestHandler):
         try:
             self._guard_host()
             self._route_get()
-        except ServiceError as exc:
+        except (ServiceError, PeopleError) as exc:
             self._safe_error(exc.status, exc.code, exc.message)
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             pass
@@ -271,7 +272,10 @@ class MediaKingRequestHandler(BaseHTTPRequestHandler):
             routes = (
                 "/api/login", "/api/logout", "/api/upload",
                 "/api/search", "/api/search-text", "/api/index", "/api/ocr",
-                "/api/jobs/control", "/api/settings/auto-index", "/api/shutdown",
+                "/api/jobs/control", "/api/settings/auto-index", "/api/settings/remote",
+                "/api/fs/pick-native", "/api/ui/open", "/api/shutdown",
+                "/api/people/scan", "/api/people/update", "/api/people/merge", "/api/people/clear",
+                "/api/faces/assign",
             )
             if path not in routes:
                 raise ServiceError("not_found", "接口不存在", 404)
@@ -284,6 +288,16 @@ class MediaKingRequestHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/login":
                 self._handle_login(self._read_json())
+                return
+
+            if path == "/api/ui/open":
+                if not self._is_loopback_client():
+                    raise ServiceError("forbidden", "仅允许本机唤醒桌面界面", 403)
+                _ = self._read_json()
+                cb = getattr(self.server, "on_open_ui", None)
+                if callable(cb):
+                    threading.Thread(target=cb, daemon=True).start()
+                self._send_json(200, {"ok": True})
                 return
 
             self._require_auth()
@@ -308,22 +322,83 @@ class MediaKingRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(200, result)
             elif path == "/api/ocr":
                 self._send_json(202, {"job": service.start_ocr()})
+            elif path == "/api/people/scan":
+                self._send_json(202, {"job": service.start_faces()})
+            elif path == "/api/people/update":
+                fields = {k: body[k] for k in ("name", "hidden") if k in body}
+                self._send_json(200, {"person": service.engine.people.update(body.get("id"), **fields)})
+            elif path == "/api/people/merge":
+                self._send_json(200, {"person": service.engine.people.merge(body.get("id"), body.get("into"))})
+            elif path == "/api/people/clear":
+                if not self._is_loopback_client():
+                    raise ServiceError("forbidden_remote_clear", "仅允许在本机清除人物数据", 403)
+                self._send_json(200, service.clear_faces())
+            elif path == "/api/faces/assign":
+                self._send_json(200, service.engine.people.assign(
+                    body.get("face_ids"), name=body.get("name"), ignore=bool(body.get("ignore"))))
             elif path == "/api/jobs/control":
                 job = service.control_job(body.get("id"), body.get("action"))
                 self._send_json(200, {"job": job})
             elif path == "/api/settings/auto-index":
                 self._send_json(200, {"auto_index": service.set_auto_index(body.get("minutes"))})
+            elif path == "/api/settings/remote":
+                if not self._is_loopback_client():
+                    raise ServiceError("forbidden_remote_settings", "仅允许在本机修改远程访问设置", 403)
+                from .app_window import load_server_config, save_server_config
+
+                data_home = service.engine.db_path.parent
+                cfg = load_server_config(data_home)
+                remote_enabled = bool(body.get("remote_enabled", False))
+                raw_pwd = body.get("password")
+                if isinstance(raw_pwd, str) and raw_pwd.strip():
+                    effective_pwd = raw_pwd.strip()
+                else:
+                    effective_pwd = cfg.get("password") or self.server.password or ""
+                if remote_enabled and not effective_pwd:
+                    raise ServiceError("password_required", "开启手机浏览器访问时请设置访问口令", 400)
+                save_server_config(
+                    data_home,
+                    remote_enabled=remote_enabled,
+                    password=effective_pwd,
+                    port=cfg.get("port") or self.server.server_address[1],
+                )
+                extra = None
+                if not self.server.is_loopback_bind and remote_enabled:
+                    self.server.update_password(effective_pwd)
+                    extra = {
+                        "Set-Cookie": (
+                            f"{_SESSION_COOKIE}={self.server.session_token}; "
+                            "HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000"
+                        )
+                    }
+                self._send_json(200, self.server.remote_settings_payload(), extra_headers=extra)
             elif path == "/api/index":
                 folders = body.get("folders", body.get("folder"))
                 job = service.start_index(folders)
                 self._send_json(202, {"job": job})
+            elif path == "/api/fs/pick-native":
+                if not self._is_loopback_client():
+                    raise ServiceError("forbidden_remote_picker", "远程访问不支持弹出本机系统选择框，请在列表点选或直接输入路径", 403)
+                from .fs_browser import pick_folder_native
+
+                self._send_json(200, pick_folder_native(body.get("initial_dir")))
             else:  # /api/shutdown — lets the local windowed app be stopped from its own UI
                 if not self._is_loopback_client():
                     raise ServiceError("forbidden_remote_shutdown", "远程连接时不允许关闭主机服务", 403)
+                if service.has_active_job() and not body.get("force"):
+                    raise ServiceError(
+                        "job_in_progress",
+                        "后台正在建立索引，已防止误关闭。请先暂停任务，或在确认后强制退出后台服务。",
+                        409,
+                    )
                 self._send_json(200, {"ok": True, "message": "MediaKing 已退出，可以关闭此页面。"})
                 self.close_connection = True
-                threading.Timer(0.08, self.server.shutdown).start()
-        except ServiceError as exc:
+                quit_cb = getattr(self.server, "on_quit_request", None)
+                if callable(quit_cb):
+                    threading.Timer(0.08, quit_cb).start()
+                else:
+                    threading.Timer(0.08, self.server.shutdown).start()
+        except (ServiceError, PeopleError) as exc:
             self._safe_error(exc.status, exc.code, exc.message)
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             pass
@@ -350,10 +425,47 @@ class MediaKingRequestHandler(BaseHTTPRequestHandler):
                 "auth_required": self.server.auth_enabled,
                 "authenticated": self._is_authenticated(),
                 "remote": not self._is_loopback_client(),
+                "resident": bool(getattr(self.server, "resident_mode", False)),
+                "active_job": service.has_active_job(),
             })
         elif path == "/api/stats":
             self._require_auth()
             self._send_json(200, service.stats())
+        elif path == "/api/settings/remote":
+            if not self._is_loopback_client():
+                raise ServiceError("forbidden_remote_settings", "仅允许在本机查看或修改远程访问设置", 403)
+            self._require_auth()
+            self._send_json(200, self.server.remote_settings_payload())
+        elif path == "/api/fs/roots":
+            self._require_auth()
+            from .fs_browser import list_roots
+
+            self._send_json(200, {
+                "roots": list_roots(),
+                "native_picker": self._is_loopback_client() and sys.platform in ("win32", "darwin"),
+            })
+        elif path == "/api/fs/list":
+            self._require_auth()
+            from .fs_browser import list_directory
+
+            target = (qs.get("path") or [None])[0]
+            self._send_json(200, list_directory(target))
+        elif path == "/api/people":
+            self._require_auth()
+            self._send_json(200, service.engine.people.overview())
+        elif path.startswith("/api/people/"):
+            self._require_auth()
+            self._send_json(200, service.engine.people.media_of(
+                self._parse_id(path[len("/api/people/"):]),
+                offset=self._int_query(qs, "offset", 0, 0, 10**9), limit=self._int_query(qs, "limit", 60, 1, 200)))
+        elif path.startswith("/api/media-faces/"):
+            self._require_auth()
+            self._send_json(200, {"faces": service.engine.people.in_media(
+                self._parse_id(path[len("/api/media-faces/"):]))})
+        elif path.startswith("/api/face-thumb/"):
+            self._require_auth()
+            self._send_bytes(200, service.engine.people.face_thumb(self._parse_id(path[len("/api/face-thumb/"):])),
+                             "image/jpeg", cache_control="private, max-age=3600")
         elif path == "/api/jobs/current":
             self._require_auth()
             self._send_json(200, service.queue_status())
@@ -398,7 +510,7 @@ class MediaKingRequestHandler(BaseHTTPRequestHandler):
         rec = self.server.service.engine.media_record(media_id)
         if rec is None:
             raise ServiceError("not_found", "媒体不存在", 404)
-        size = self._int_query(qs, "size", 480, 64, 1024)
+        size = self._int_query(qs, "size", 480, 64, 2048)
         t = self._float_query(qs, "t", 0.0)
         data = thumb_jpeg(rec, t=t, size=size)
         self._send_bytes(200, data, "image/jpeg", cache_control="private, max-age=3600",
@@ -489,6 +601,7 @@ class MediaKingHTTPServer(ThreadingHTTPServer):
                 f"绑定非本机地址 ({self.bind_host}) 时必须设置访问口令（--password 或环境变量 "
                 "MEDIAKING_PASSWORD）；若确认处于私有网络可显式传 --allow-no-auth"
             )
+        self.allow_no_auth = bool(allow_no_auth)
         self.password = pwd
         self.auth_enabled = bool(pwd)
         self._cookie_secret = secrets.token_bytes(32) if self.auth_enabled else b""
@@ -500,7 +613,46 @@ class MediaKingHTTPServer(ThreadingHTTPServer):
         self.hostname = socket.gethostname().lower()
         self._auth_lock = threading.Lock()
         self._login_failures: dict[str, list[float]] = {}
+        self.resident_mode = False
+        self.on_open_ui = None
+        self.on_quit_request = None
         super().__init__(address, handler)
+
+    def update_password(self, new_password: str | None) -> None:
+        """Thread-safely rotate the access password and session signing secret."""
+        pwd = (new_password or "").strip()
+        if not self.is_loopback_bind and not pwd and not self.allow_no_auth:
+            raise ServiceError("password_required", "开启手机远程访问时必须设置访问口令", 400)
+        with self._auth_lock:
+            self.password = pwd
+            self.auth_enabled = bool(pwd)
+            self._cookie_secret = secrets.token_bytes(32) if self.auth_enabled else b""
+            self.session_token = (
+                hmac.new(self._cookie_secret, pwd.encode("utf-8"), hashlib.sha256).hexdigest()
+                if self.auth_enabled else ""
+            )
+            self._login_failures.clear()
+
+    def remote_settings_payload(self) -> dict:
+        """JSON-safe summary of current and saved mobile remote-access settings."""
+        from .app_window import load_server_config
+
+        data_home = self.service.engine.db_path.parent
+        cfg = load_server_config(data_home)
+        actual_port = self.server_address[1]
+        active_remote = not self.is_loopback_bind
+        configured_remote = bool(cfg.get("remote_enabled"))
+        lan_urls = [f"http://{ip}:{actual_port}/" for ip in _local_ipv4_addresses()]
+        return {
+            "active_remote": active_remote,
+            "configured_remote": configured_remote,
+            "remote_enabled": configured_remote or active_remote,
+            "bind_host": self.bind_host,
+            "port": actual_port,
+            "has_password": bool(self.password or cfg.get("password")),
+            "lan_urls": lan_urls,
+            "restart_required": configured_remote != active_remote,
+        }
 
     def server_close(self):
         try:
@@ -548,8 +700,12 @@ def serve_app(*, db_path: str | Path | None = None, port: int = 8765,
               open_browser: bool = False, model_name: str | None = None,
               host: str = "127.0.0.1", password: str | None = None,
               allow_no_auth: bool = False, allowed_hosts: Iterable[str] = (),
-              auto_index_minutes: int | None = None) -> int:
-    """Run the local/private-network Web App until Ctrl+C."""
+              auto_index_minutes: int | None = None, tray: bool = False,
+              ui_mode: str = "browser") -> int:
+    """Run the local/private-network Web App until Ctrl+C or tray quit."""
+    from .app_window import DesktopWindowController
+    from .tray import SingleInstanceFile, TrayController
+
     server = create_server(
         db_path=db_path, model_name=model_name, port=port, host=host,
         password=password, allow_no_auth=allow_no_auth, allowed_hosts=allowed_hosts,
@@ -573,12 +729,74 @@ def serve_app(*, db_path: str | Path | None = None, port: int = 8765,
         print(f"后台自动增量索引：每 {auto_mins} 分钟巡检一次", flush=True)
     else:
         print("后台自动增量索引：已关闭（可在「相册与索引」中开启）", flush=True)
-    if open_browser:
-        threading.Timer(0.4, lambda: webbrowser.open(local_url)).start()
+
+    data_home = server.service.engine.db_path.parent
+    inst = SingleInstanceFile(data_home)
+    inst.write(actual_port, host)
+
+    tray_ctrl = None
+    win_ctrl = DesktopWindowController(
+        local_url,
+        resident_getter=lambda: bool(server.resident_mode),
+        notify_minimized=lambda msg: tray_ctrl.notify(msg) if tray_ctrl is not None else None,
+        on_closed_exit=lambda: server.shutdown(),
+        ui_mode=ui_mode,
+        storage_dir=data_home / "webview",
+    )
+    server.on_open_ui = win_ctrl.open_or_focus
+
+    def quit_all() -> None:
+        win_ctrl.request_close()
+        if tray_ctrl is not None:
+            tray_ctrl.stop()
+        server.shutdown()
+
+    server.on_quit_request = quit_all
+    if tray and TrayController.is_available():
+        server.resident_mode = True
+        tray_ctrl = TrayController(
+            server,
+            data_home=data_home,
+            open_ui=lambda: server.on_open_ui(),
+            request_quit=quit_all,
+        )
+        try:
+            started = tray_ctrl.start_background()
+        except Exception:  # noqa: BLE001 - the app is still usable without a tray icon
+            traceback.print_exc()
+            started = False
+        if started:
+            print("系统托盘驻留已开启：关闭窗口或浏览器不会中断后台索引。", flush=True)
+        else:
+            server.resident_mode = False    # without an icon a hidden window could never come back
+
     try:
-        server.serve_forever(poll_interval=0.3)
+        if open_browser and win_ctrl.can_run_native_window():
+            server_thread = threading.Thread(
+                target=server.serve_forever,
+                kwargs={"poll_interval": 0.3},
+                name="mediaking-http",
+                daemon=True,
+            )
+            server_thread.start()
+            try:
+                win_ctrl.run_main_loop()
+            except Exception:  # noqa: BLE001 - e.g. broken .NET / WebView2: use the browser instead
+                traceback.print_exc()
+                win_ctrl.window_failed()
+                server_thread.join()
+            if server.resident_mode and not win_ctrl.allow_close:
+                server_thread.join()
+        else:
+            if open_browser:
+                threading.Timer(0.4, lambda: server.on_open_ui()).start()
+            server.serve_forever(poll_interval=0.3)
     except KeyboardInterrupt:
         pass
     finally:
+        win_ctrl.request_close()
+        if tray_ctrl is not None:
+            tray_ctrl.stop()
+        inst.clear()
         server.server_close()
     return 0

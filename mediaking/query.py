@@ -103,6 +103,7 @@ class Query:
     weekdays: set[int] | None = None                         # 0=Mon
     places: list[tuple[str, list[City]]] = field(default_factory=list)
     kind: str | None = None                                  # photo | video | None
+    people: list[tuple[str, dict[int, float]]] = field(default_factory=list)  # name, {media_id: second}
     semantic: str = ""
     explain: list[str] = field(default_factory=list)
 
@@ -133,7 +134,12 @@ class Query:
                     return True
         return False
 
+    def match_people(self, rec: dict) -> bool:
+        return all(rec["id"] in media for _, media in self.people)
+
     def match(self, rec: dict) -> bool:
+        if not self.match_people(rec):
+            return False
         if self.kind and rec["kind"] != self.kind:
             return False
         return self.match_time(rec["taken_at"]) and self.match_place(rec)
@@ -157,7 +163,8 @@ def _day_range(d: date):
 def parse_query(text: str, gaz: Gazetteer | None = None, now: datetime | None = None,
                 known_points: list[tuple[float, float]] | None = None,
                 year_span: tuple[int, int] | None = None,
-                known_countries: set[str] | None = None) -> Query:
+                known_countries: set[str] | None = None,
+                people: dict[str, dict[int, float]] | None = None) -> Query:
     now = now or datetime.now()
     q = Query(raw=text)
     s = text.strip()
@@ -170,6 +177,15 @@ def parse_query(text: str, gaz: Gazetteer | None = None, now: datetime | None = 
         if m:
             s = s[:m.start()] + " " + s[m.end():]
         return m
+
+    # --- named people first, so 「夏天」 or 「杭杭」 used as a name is not read as a season / place
+    for name in sorted(people or {}, key=len, reverse=True):
+        pat = re.escape(name)
+        if name.isascii():
+            pat = rf"(?<![A-Za-z0-9]){pat}(?![A-Za-z0-9])"
+        join = r"\s*(?:和(?![平服谐尚])|跟|与|、|&|\band\b|\bwith\b)?\s*"
+        if eat(join + pat + join + r"(?:一起)?", re.I):
+            q.people.append((name, people[name])); q.explain.append(f"人物: {name}")
 
     # --- absolute dates
     # Day-level dates must be consumed before the year-month patterns below, otherwise

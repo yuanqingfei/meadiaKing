@@ -73,6 +73,10 @@ def _dms_to_deg(dms, ref) -> float | None:
 
 
 def read_image_meta(path: Path) -> MediaMeta:
+    from .raw_image import is_raw_path, read_raw_meta
+
+    if is_raw_path(path):
+        return read_raw_meta(path)
     meta = MediaMeta()
     with Image.open(path) as im:
         meta.width, meta.height = im.size
@@ -93,8 +97,24 @@ def read_image_meta(path: Path) -> MediaMeta:
     return meta
 
 
+def _normalize_to_rgb(im: Image.Image) -> Image.Image:
+    if im.mode in ("I;16", "I;16L", "I;16B", "I"):
+        import numpy as np
+
+        arr = np.asarray(im, dtype=np.float32)
+        if im.mode.startswith("I;16") or float(arr.max() if arr.size else 0.0) > 255.0:
+            arr = arr / 256.0
+        im8 = np.clip(arr, 0.0, 255.0).astype(np.uint8)
+        return Image.fromarray(im8, mode="L").convert("RGB")
+    return im.convert("RGB")
+
+
 def load_image(path: Path, max_side: int = 512) -> Image.Image:
     """Open an image upright (EXIF orientation applied), RGB, downscaled."""
+    from .raw_image import is_raw_path, load_raw_image
+
+    if is_raw_path(path):
+        return load_raw_image(path, max_side=max_side)
     with Image.open(path) as im:
         # For JPEGs let libjpeg decode at a reduced DCT scale (e.g. 1/4) instead of
         # decoding the full 12 MP image and shrinking afterwards. This is >2x faster
@@ -102,7 +122,7 @@ def load_image(path: Path, max_side: int = 512) -> Image.Image:
         if im.format == "JPEG":
             im.draft("RGB", (max_side, max_side))
         im = ImageOps.exif_transpose(im)
-        im = im.convert("RGB")
+        im = _normalize_to_rgb(im)
         im.thumbnail((max_side, max_side))
         return im.copy()
 
