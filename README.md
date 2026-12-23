@@ -3,7 +3,7 @@
 一句话找到 “三年前在杭州吃火锅的照片”，并自动把相册整理成 **事件 → 旅行 → 年度故事 → 年度回忆视频**。
 **全部在本机运行**：不上传任何照片、不调用任何云端 API，内置模型与离线地名库后即可断网使用。
 
-**[下载 Windows v0.7.1 安装包](https://github.com/yuanqingfei/meadiaKing/releases/latest)** · **[完整使用说明](docs/USER_GUIDE.md)** · **[大库性能验收](docs/LARGE_LIBRARY.md)** · **[路线图与评测](docs/ROADMAP.md)**
+**[下载 Windows v0.7.1 安装包](https://github.com/yuanqingfei/meadiaKing/releases/latest)** · **[完整使用说明](docs/USER_GUIDE.md)** · **[大库性能验收](docs/LARGE_LIBRARY.md)** · **[路线图](docs/ROADMAP.md)**
 
 ## 核心特性
 
@@ -106,7 +106,8 @@ python scripts/build_desktop.py --backend onnx --onnx-variant fp16 --installer -
 
 - **[docs/USER_GUIDE.md](docs/USER_GUIDE.md)** — 安装启动、参数详解、手机远程访问、数据备份与常见问题
 - **[docs/LARGE_LIBRARY.md](docs/LARGE_LIBRARY.md)** — 10 万至 100 万规模检索性能、断点恢复与长稳测试记录
-- **[docs/ROADMAP.md](docs/ROADMAP.md)** — 同类项目对比、ONNX / 屏幕过滤 / OCR 真实相册评测与演进路线
+- **[docs/ROADMAP.md](docs/ROADMAP.md)** — 已完成的内容、下一步计划与不做的事
+- **[docs/EVALUATION.md](docs/EVALUATION.md)** — 同类项目对比，以及模型、屏幕过滤、OCR、人脸、地址的评测记录
 
 ## 数据来源
 
