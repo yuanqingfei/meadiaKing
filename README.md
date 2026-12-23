@@ -3,13 +3,14 @@
 一句话找到 “三年前在杭州吃火锅的照片”，并自动把相册整理成 **事件 → 旅行 → 年度故事 → 年度回忆视频**。
 **全部在本机运行**：不上传任何照片、不调用任何云端 API，内置模型与离线地名库后即可断网使用。
 
-**[下载 Windows v0.6 安装包](https://github.com/yuanqingfei/meadiaKing/releases/latest)** · **[完整使用说明](docs/USER_GUIDE.md)** · **[大库性能验收](docs/LARGE_LIBRARY.md)** · **[路线图与评测](docs/ROADMAP.md)**
+**[下载 Windows v0.7 安装包](https://github.com/yuanqingfei/meadiaKing/releases/latest)** · **[完整使用说明](docs/USER_GUIDE.md)** · **[大库性能验收](docs/LARGE_LIBRARY.md)** · **[路线图与评测](docs/ROADMAP.md)**
 
 ## 核心特性
 
 - **中文多维自然语言检索**：同时解析时间（相对日期、单日、年份、农历/公历节日、季节/时段）、地点（GeoNames 离线城市库）、类型（照片 / 视频 / 音频）与画面语义；视频自动抽帧并定位最佳时间点。
 - **友好的结果浏览体验**：显示精确匹配总数，支持「加载更多」分页、低相关度提示分隔线、「折叠连拍」开关与灯箱连拍胶片条，页内灯箱支持 `←` / `→` / `Esc` 浏览。
 - **本地人物识别**：在本机找出照片和视频里的人并自动分组，命名后可直接搜索「妈妈在海边」「去年和小明的视频」；支持合并、移走认错的人脸、隐藏路人。默认关闭，手动开启后才运行，数据可一键清除。
+- **离线中文地址**：由照片 GPS 得出省 / 市 / 区县 / 乡镇 / 附近村庄（中国含港澳台，按真实行政边界），可搜「江苏丹阳」；按地区、时间、文件夹统计，并导出 Excel。不联网、不改照片。
 - **多格式与相机 RAW**：JPG / PNG / HEIC / TIFF / WebP / AVIF，以及 NEF、CR3、CR2、RAF、DNG、ARW 等相机底片。
 - **独立窗口与后台驻留**：桌面版使用独立窗口，关闭窗口只会收到系统托盘，索引和手机访问继续运行。
 - **屏幕截图自动隔离与可选文字搜索**：复用视觉向量零样本过滤屏幕翻拍、截图与文档，避免污染生活照检索；源码环境可选安装 `.[ocr]` 独立检索图片内文字。
@@ -20,7 +21,7 @@
 
 ### 方式一：Windows 安装包（推荐普通用户）
 
-1. 前往 [Releases](https://github.com/yuanqingfei/meadiaKing/releases/latest) 下载 **`MediaKing-0.6-win-x64-setup.exe`**（无需管理员权限、无需安装 Python 或联网下载模型）。
+1. 前往 [Releases](https://github.com/yuanqingfei/meadiaKing/releases/latest) 下载 **`MediaKing-0.7-win-x64-setup.exe`**（无需管理员权限、无需安装 Python 或联网下载模型）。
    - 已内置无损 FP16 权重 / FP32 推理的 Chinese-CLIP ONNX 模型（与原 PyTorch FP32 余弦相似度 `0.9999997+`）、离线地名库与 FFmpeg。
 2. 安装后双击 **MediaKing**（首次未签名提示 SmartScreen 时选「更多信息 → 仍要运行」），会打开独立应用窗口。
 3. 在右上角 **「相册与索引」** 中填写本机照片目录，开始建立索引。
@@ -62,7 +63,7 @@ mediaking backup "library-backup.db"                        # 完整性校验快
 | 绝对时间 | 2023年5月 / 2024 / 2023-05 / 2014年5月24日 | 规则解析（含日粒度） |
 | 节日 | 春节 / 中秋（农历表）/ 国庆 / 五一 / 元旦 / 圣诞 | 节日日期窗口 |
 | 季节 / 时段 | 夏天 / 寒假 / 晚上 / 周末 | 月份、小时、星期过滤 |
-| 地点 | 杭州 / 成都 / Sanya | GeoNames 离线地名库（含中文别名）+ 半径匹配 |
+| 地点 | 江苏丹阳 / 西湖区 / 吕城镇 / Sanya | 离线行政边界（中国，至村镇）；国外为 GeoNames 最近城镇 |
 | 类型 | 照片 / 视频 / 音频 | EXIF / 文件类型 |
 | 人物 | 妈妈 / 我和小明 | 本地人脸分组 + 你起的名字 |
 | 画面内容 | 吃火锅 / 冰雕 / 海边 / 熊猫 | Chinese-CLIP 图文向量（视频按帧定位最佳时间点） |
@@ -84,6 +85,7 @@ mediaking backup "library-backup.db"                        # 完整性校验快
 | --- | --- |
 | [`metadata.py`](mediaking/metadata.py) | EXIF（含 HEIC）、视频/音频元数据探测与内置 FFmpeg 自动发现 |
 | [`geo.py`](mediaking/geo.py) | GeoNames cities15000 离线地名库与中文逆地理编码 |
+| [`places.py`](mediaking/places.py) / [`place_report.py`](mediaking/place_report.py) | 离线行政区划查询、照片自带地址、地点统计与 Excel 导出 |
 | [`embed.py`](mediaking/embed.py) / [`embed_onnx.py`](mediaking/embed_onnx.py) / [`clip_processor.py`](mediaking/clip_processor.py) | 本地 PyTorch / ONNX Runtime（无损 FP16 权重）推理与纯 Python 预处理 |
 | [`indexer.py`](mediaking/indexer.py) | 递归增量索引、视频抽帧、移动/改名识别与防误删保护 |
 | [`screen.py`](mediaking/screen.py) / [`ocr.py`](mediaking/ocr.py) | 屏幕/文档零样本隔离与可选 RapidOCR 文字索引 |
@@ -105,3 +107,7 @@ python scripts/build_desktop.py --backend onnx --onnx-variant fp16 --installer -
 - **[docs/USER_GUIDE.md](docs/USER_GUIDE.md)** — 安装启动、参数详解、手机远程访问、数据备份与常见问题
 - **[docs/LARGE_LIBRARY.md](docs/LARGE_LIBRARY.md)** — 10 万至 100 万规模检索性能、断点恢复与长稳测试记录
 - **[docs/ROADMAP.md](docs/ROADMAP.md)** — 同类项目对比、ONNX / 屏幕过滤 / OCR 真实相册评测与演进路线
+
+## 数据来源
+
+行政区划与村镇名：© OpenStreetMap contributors, Overture Maps Foundation，[ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/)（衍生数据文件 [`places_cn.bin`](mediaking/geodata/places_cn.bin) 同样采用 ODbL，可用 [`scripts/geo`](scripts/geo) 重新生成）。其他地区城镇：[GeoNames](https://www.geonames.org/)，CC BY 4.0。

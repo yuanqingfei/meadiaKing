@@ -39,6 +39,7 @@ class MediaMeta:
     title: str | None = None
     artist: str | None = None
     album: str | None = None
+    place: dict | None = None  # address stored in the file (IPTC / XMP)
 
 
 _EXIF_IFD = 0x8769
@@ -72,6 +73,51 @@ def _dms_to_deg(dms, ref) -> float | None:
     return deg
 
 
+_IPTC_PLACE = {(2, 101): "country", (2, 95): "province", (2, 90): "city", (2, 92): "village"}
+_XMP_PLACE = {"Country": "country", "State": "province", "City": "city", "Location": "village"}
+_XMP_TAG = re.compile(r"<(?:photoshop|Iptc4xmpCore):(Country|State|City|Location)>([^<]+)</"
+                      r"|\b(?:photoshop|Iptc4xmpCore):(Country|State|City|Location)=\"([^\"]+)\"")
+
+
+def _embedded_place(im: Image.Image) -> dict | None:
+    """Address written by photo tools: XMP first (always Unicode), then IPTC."""
+    import html
+
+    from PIL import IptcImagePlugin
+
+    out: dict[str, str] = {}
+    xmp = im.info.get("xmp") or im.info.get("XML:com.adobe.xmp") or b""
+    text = xmp.decode("utf-8", "replace") if isinstance(xmp, bytes) else str(xmp)
+    for m in _XMP_TAG.finditer(text):
+        out.setdefault(_XMP_PLACE[m.group(1) or m.group(3)], html.unescape(m.group(2) or m.group(4)).strip())
+    try:
+        iptc = IptcImagePlugin.getiptcinfo(im) or {}
+    except Exception:  # noqa: BLE001 - damaged IPTC must not lose the photo
+        iptc = {}
+    for tag, key in _IPTC_PLACE.items():
+        raw = iptc.get(tag)
+        raw = raw[0] if isinstance(raw, list) and raw else raw
+        if isinstance(raw, bytes) and key not in out:
+            for encoding in ("utf-8", "gb18030"):
+                try:
+                    out[key] = raw.decode(encoding).strip("\x00 ")
+                    break
+                except UnicodeDecodeError:
+                    continue
+    out = {k: v[:100] for k, v in out.items() if v}
+    return out or None
+
+
+def read_embedded_place(path: Path) -> dict | None:
+    from .raw_image import is_raw_path
+
+    if is_raw_path(path):
+        path.stat()
+        return None
+    with Image.open(path) as im:
+        return _embedded_place(im)
+
+
 def read_image_meta(path: Path) -> MediaMeta:
     from .raw_image import is_raw_path, read_raw_meta
 
@@ -81,6 +127,10 @@ def read_image_meta(path: Path) -> MediaMeta:
     with Image.open(path) as im:
         meta.width, meta.height = im.size
         exif = im.getexif()
+        try:
+            meta.place = _embedded_place(im)
+        except Exception:  # noqa: BLE001
+            meta.place = None
     if exif:
         sub = exif.get_ifd(_EXIF_IFD)
         meta.taken_at = _parse_exif_dt(sub.get(36867) or sub.get(36868) or exif.get(306))

@@ -20,9 +20,10 @@ from pathlib import Path
 
 import psutil
 
-from . import config, ocr
+from . import config, ocr, place_report
 from .db import DB
 from .engine import MediaEngine
+from .places import COLUMNS, full_address, release_places
 from .search import search_confidence, search_confidence_for_page
 
 _BAD_FILENAME_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
@@ -35,6 +36,11 @@ def _sha256_file(path: Path) -> str:
         while chunk := f.read(256 * 1024):
             h.update(chunk)
     return h.hexdigest()
+
+
+def _place_fields(rec) -> dict:
+    return {"district": rec.get("district"), "address": full_address({k: rec.get(k) for k in COLUMNS}),
+            "place_near": rec.get("place_source") == "near"}
 
 
 class ServiceError(Exception):
@@ -74,6 +80,7 @@ class Job:
     error: str | None = None
     auto: bool = False
     min_file_age: float = 0.0
+    held: bool = False          # was only waiting when the app stopped; follows the interrupted task
 
     def to_dict(self) -> dict:
         return {
@@ -91,6 +98,7 @@ class Job:
             "error": self.error,
             "auto": bool(self.auto),
             "min_file_age": float(self.min_file_age),
+            "held": bool(self.held),
         }
 
 
@@ -118,14 +126,21 @@ class MediaService:
         self._queue_file = self.engine.db_path.with_name(self.engine.db_path.name + ".jobs.json")
         if self._queue_file.exists():
             with self._lock:
+                interrupted = False
                 for raw in json.loads(self._queue_file.read_text(encoding="utf-8")):
                     data = {k: v for k, v in raw.items() if k in _JOB_FIELDS}
                     job = Job(**data)
                     if job.state in ("running", "pausing"):
                         job.state = "paused"
+                        interrupted = True
                     elif job.state == "cancelling":
                         job.state = "cancelled"
                     self._jobs[job.id] = job
+                if interrupted:
+                    # Do not jump to another folder while the interrupted one waits for the user.
+                    for job in self._jobs.values():
+                        if job.state == "queued":
+                            job.state, job.held = "paused", True
                 self._dispatch()
         if self._auto_index_minutes > 0:
             self._ensure_auto_thread()
@@ -271,7 +286,23 @@ class MediaService:
     def stats(self) -> dict:
         data = self.engine.stats()
         data["auto_index"] = self.auto_index_status()
+        data["last_folders"] = self._last_folders() or data["folders"]
         return data
+
+    def _last_folders(self) -> list[str]:
+        """Folders of the most recent request, finished or not."""
+        db = DB(self.engine.db_path)
+        try:
+            folders = json.loads(db.get_kv("last_folders") or "[]")
+        except ValueError:
+            folders = []
+        finally:
+            db.conn.close()
+        if folders:
+            return folders
+        # Index made by an older version: use its latest unfinished task.
+        return next((j["folders"] for j in self.outstanding_jobs()
+                     if j["kind"] == "index" and not j["auto"]), [])
 
     @staticmethod
     def _validate_offset(offset) -> int:
@@ -333,6 +364,7 @@ class MediaService:
                 "kind": rec["kind"],
                 "taken_at": rec["taken_at"].isoformat(timespec="seconds") if rec.get("taken_at") else None,
                 "city": rec.get("city"),
+                **_place_fields(rec),
                 "country": rec.get("country"),
                 "width": rec.get("width"),
                 "height": rec.get("height"),
@@ -358,6 +390,7 @@ class MediaService:
                         "taken_at": m.rec["taken_at"].isoformat(timespec="seconds")
                         if m.rec.get("taken_at") else None,
                         "city": m.rec.get("city"),
+                        **_place_fields(m.rec),
                         "country": m.rec.get("country"),
                         "width": m.rec.get("width"),
                         "height": m.rec.get("height"),
@@ -435,6 +468,12 @@ class MediaService:
         if not cleaned:
             raise ServiceError("no_folders", "请至少填写一个照片文件夹")
 
+        db = DB(self.engine.db_path)
+        try:
+            # Remembered right away: ``indexed_folders`` only lists folders that were finished.
+            db.set_kv("last_folders", json.dumps(cleaned, ensure_ascii=False))
+        finally:
+            db.conn.close()
         with self._lock:
             return self._enqueue("index", cleaned, resume=True)
 
@@ -447,6 +486,20 @@ class MediaService:
         self.engine.people.enable()
         with self._lock:
             return self._enqueue("faces", [], resume=True)
+
+    def fill_places(self) -> dict | None:
+        """Work out addresses for media indexed by an older version (no-op when nothing is pending)."""
+        if not self.engine.db_path.exists():
+            return None
+        db = DB(self.engine.db_path)
+        try:
+            pending = place_report.pending_count(db)
+        finally:
+            db.conn.close()
+        if not pending:
+            return None
+        with self._lock:
+            return self._enqueue("places", [])
 
     def clear_faces(self) -> dict:
         with self._lock:
@@ -558,6 +611,12 @@ class MediaService:
                 if resume and old.state == "paused":
                     return self.control_job(old.id, "resume")
                 return old.to_dict()
+        if resume:
+            for old in self._jobs.values():             # the new task does this work anyway
+                if (kind == "index" and old.kind == kind and old.state == "paused"
+                        and set(old.folders) <= set(folders)):
+                    old.state = "cancelled"
+                    old.finished_at = old.updated_at = _now_iso()
         now = _now_iso()
         job = Job(uuid.uuid4().hex[:12], "queued", folders, now, now,
                   kind=kind, model=self.model_name, auto=auto, min_file_age=min_file_age)
@@ -605,17 +664,26 @@ class MediaService:
         threading.Thread(target=self._run_index_job, args=(job,),
                          name=f"mediaking-{job.id}", daemon=True).start()
 
+    def _release_held(self):
+        for job in self._jobs.values():
+            if job.held and job.state == "paused":
+                job.state = "queued"
+            job.held = False
+
     def control_job(self, job_id, action):
         with self._lock:
             job = self._job(job_id)
             if action == "pause" and job.state in ("running", "queued"):
                 job.state = "pausing" if job.state == "running" else "paused"
             elif action == "resume" and job.state == "paused":
-                job.state = "queued"
+                job.state, job.held = "queued", False
+                self._release_held()
             elif action == "cancel" and job.state not in _TERMINAL:
                 job.state = "cancelling" if job.id == self._active_job_id else "cancelled"
                 if job.state == "cancelled":
                     job.finished_at = _now_iso()
+                    if not any(j.state == "paused" and not j.held for j in self._jobs.values()):
+                        self._release_held()
             else:
                 raise ServiceError("invalid_transition", "当前任务状态不支持该操作", 409)
             job.updated_at = _now_iso()
@@ -657,6 +725,11 @@ class MediaService:
                 result = self.engine.index(job.folders, model_name=job.model, progress=on_progress,
                                            checkpoint=checkpoint, defer_ocr=True,
                                            min_file_age=job.min_file_age)
+            elif job.kind == "places":
+                try:
+                    result = place_report.backfill(self.engine.db_path, on_progress, checkpoint)
+                finally:
+                    self.engine.invalidate()
             elif job.kind == "faces":
                 result = self.engine.people.scan(progress=on_progress, checkpoint=checkpoint)
             db = DB(self.engine.db_path)
@@ -678,6 +751,8 @@ class MediaService:
             traceback.print_exc()
             error = f"{type(exc).__name__}: {exc}"
 
+        if job.kind in ("index", "places"):
+            release_places()
         with self._lock:
             self._active_job_id = None
             if error:
@@ -712,7 +787,13 @@ class MediaService:
 
     def outstanding_jobs(self):
         with self._lock:
-            return [j.to_dict() for j in self._jobs.values() if j.state not in _TERMINAL]
+            """Unfinished jobs: running, then waiting in order, then paused with the latest first."""
+            jobs = [j for j in self._jobs.values() if j.state not in _TERMINAL]
+            active = [j for j in jobs if j.id == self._active_job_id]
+            waiting = [j for j in jobs if j.state != "paused" and j not in active]
+            paused = [j for j in jobs if j.state == "paused" and j not in active]
+            latest = sorted((j for j in paused[::-1] if not j.held), key=lambda j: j.updated_at, reverse=True)
+            return [j.to_dict() for j in (*active, *waiting, *latest, *(j for j in paused if j.held))]
 
     def queue_status(self):
         """Take one consistent snapshot for the UI, without persisting live metrics."""
@@ -775,6 +856,8 @@ class MediaService:
                 text = f"正在识别文字 {p.get('done', 0)}/{p.get('total', 0)}"
             elif stage == "faces":
                 text = f"正在识别人物 {p.get('done', 0)}/{p.get('total', 0)}"
+            elif stage == "places":
+                text = f"正在整理照片地点 {p.get('done', 0)}/{p.get('total', 0)}"
             elif stage == "face_model":
                 text = "正在下载人脸模型…"
             elif stage == "scanning":

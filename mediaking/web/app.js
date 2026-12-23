@@ -44,6 +44,7 @@
     pickerNativeAvailable: false,
     remote: false,
     people: null,
+    places: null,
     peopleShown: 60,
     showHidden: false,
     person: null,
@@ -79,6 +80,12 @@
     const d = toDate(iso);
     if (!d) return "";
     return `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+  }
+
+  function placeLabel(hit) {
+    if (!hit.city) return "无定位";
+    if (hit.place_near) return `${hit.city}附近`;
+    return hit.district && !hit.district.startsWith(hit.city) ? `${hit.city} · ${hit.district}` : hit.city;
   }
 
   function shortModel(name) {
@@ -215,7 +222,12 @@
   function populateFolderField(stats, force = false) {
     const field = $id("folderInput");
     if (!force && document.activeElement === field) return;
-    const folders = stats && Array.isArray(stats.folders) ? stats.folders : [];
+    const known = stats && Array.isArray(stats.folders) ? stats.folders : [];
+    const folders = stats && Array.isArray(stats.last_folders) && stats.last_folders.length ? stats.last_folders : known;
+    const shown = field.value.split(/\r?\n/).map((l) => l.trim());
+    const others = known.filter((f) => !(field.value.trim() ? shown : folders).includes(f));
+    $id("knownFolders").hidden = !others.length;
+    $id("knownFolders").textContent = `其他已索引的文件夹（不用重复填写）：${others.join("、")}`;
     if (folders.length) {
       if (force || !field.value.trim()) field.value = folders.join("\n");
     } else if (!field.value.trim()) {
@@ -335,7 +347,8 @@
     const where = document.createElement("span");
     where.textContent = hit.kind === "audio"
       ? (hit.artist || hit.album || "音频")
-      : (hit.city || "无定位");
+      : placeLabel(hit);
+    if (hit.address) where.title = hit.address;
     meta.appendChild(when);
     meta.appendChild(where);
     body.appendChild(meta);
@@ -583,7 +596,7 @@
     const typeLabel = isVideo ? "视频" : (isAudio ? "音频" : "照片");
 
     $id("galleryTitle").textContent = isAudio && hit.title ? hit.title : (hit.name || "媒体");
-    let meta = `${fmtDateTime(hit.taken_at)} · ${isAudio ? (hit.artist || "音频") : (hit.city || "无定位")} · ${typeLabel}`;
+    let meta = `${fmtDateTime(hit.taken_at)} · ${isAudio ? (hit.artist || "音频") : (hit.address || hit.city || "无定位")} · ${typeLabel}`;
     if (isAudio && hit.album) meta += ` · ${hit.album}`;
     if (hit.score !== null && hit.score !== undefined) {
       meta += ` · 相似度 ${Number(hit.score).toFixed(3)}`;
@@ -1029,6 +1042,10 @@
           pct = p.total ? (Number(p.done) / Number(p.total)) * 100 : null;
           detail = `正在识别人物 ${p.done ?? 0} / ${p.total ?? 0}（找到 ${p.faces ?? 0} 张人脸）`;
           break;
+        case "places":
+          pct = p.total ? (Number(p.done) / Number(p.total)) * 100 : null;
+          detail = `正在整理照片地点 ${p.done ?? 0} / ${p.total ?? 0}`;
+          break;
         case "face_model":
           pct = p.total ? (Number(p.done) / Number(p.total)) * 100 : null;
           detail = "正在下载人脸模型（约 39 MB，只需一次）…";
@@ -1050,7 +1067,9 @@
 
     if (jobLabels[job.state]) label = jobLabels[job.state];
     if (job.kind !== "index" && job.state === "running") label = `${jobKind(job)}中…`;
-    if (job.state === "paused") detail = "点「继续」接着做，已经索引过的文件会直接跳过。";
+    if (job.state === "paused") {
+      detail = `${job.kind === "index" ? `未完成：${job.folders.join("、")}。` : ""}点「继续」接着做，已经索引过的文件会直接跳过。`;
+    }
     if (job.state === "cancelled") detail = "已保留提交的索引。";
     $id("jobState").textContent = label;
     $id("jobDetail").textContent = detail;
@@ -1071,9 +1090,12 @@
     paused: "已暂停", pausing: "正在暂停…", cancelling: "正在取消…", cancelled: "已取消"
   };
 
-  const jobKind = (job) => ({ ocr: "文字识别", faces: "人物识别" }[job.kind] || "索引");
+  const jobKind = (job) => ({ ocr: "文字识别", faces: "人物识别", places: "地点整理" }[job.kind] || "索引");
 
   function jobSummary(job) {
+    if (job.kind === "places") {
+      return `已整理 ${job.stats.processed} 个文件的地点，其中 ${job.stats.located} 个有地址。`;
+    }
     if (job.kind === "faces") {
       const s = job.stats;
       let text = `识别 ${s.processed} 个文件，找到 ${s.faces} 张人脸，目前共 ${s.people} 个人物。`;
@@ -1399,7 +1421,7 @@
         state.job = job;
         renderQueue(data.jobs || [], data.memory, job);
         renderJob(job);
-        openIndexDialog();
+        if (job.kind !== "places") openIndexDialog(); // a short background job after an upgrade
         schedulePoll();
       }
     } catch (_err) { /* no job yet / server just started */ }
@@ -1733,6 +1755,111 @@
     });
   }
 
+  // ---------------------------------------------------------------- places
+  function placesRow(label, count, max, onClick) {
+    const row = document.createElement(onClick ? "button" : "div");
+    row.className = "places-row";
+    if (onClick) {
+      row.type = "button";
+      row.addEventListener("click", onClick);
+    }
+    const bar = document.createElement("span");
+    bar.className = "places-bar";
+    bar.style.width = `${Math.max(1, (count / max) * 100)}%`;
+    const name = document.createElement("span");
+    name.className = "places-name";
+    name.textContent = label;
+    name.title = label;
+    const num = document.createElement("span");
+    num.className = "places-count";
+    num.textContent = count.toLocaleString();
+    row.append(bar, name, num);
+    return row;
+  }
+
+  function renderPlaces(tab = "regions") {
+    const data = state.places;
+    document.querySelectorAll("[data-places-tab]").forEach((b) => {
+      b.classList.toggle("active", b.dataset.placesTab === tab);
+    });
+    const body = $id("placesBody");
+    body.scrollTop = 0;
+    if (!data) { body.replaceChildren(); return; }
+    if (tab === "rows") {
+      const table = document.createElement("table");
+      table.className = "places-table";
+      const line = (cells, tag) => {
+        const tr = document.createElement("tr");
+        tr.append(...cells.map((c) => {
+          const cell = document.createElement(tag);
+          cell.textContent = c ?? "";
+          return cell;
+        }));
+        return tr;
+      };
+      table.append(line(data.header, "th"), ...data.rows.map((row) => line(row, "td")));
+      body.replaceChildren(table);
+      return;
+    }
+    let items;
+    if (tab === "regions") {
+      items = data.regions.map((r) => {
+        const same = (a, b) => a && b && a.replace(/市$/, "") === b.replace(/市$/, "");
+        const parts = [same(r.province, r.city) ? null : r.province, r.city, same(r.city, r.district) ? null : r.district]
+          .filter(Boolean);
+        const label = `${parts.join(" · ")}${r.near ? "附近" : ""}${r.country && r.country !== "中国" && r.country !== (r.province || r.city) && !["香港", "澳门", "台湾"].includes(r.country) ? `（${r.country}）` : ""}`;
+        const query = [...new Set([r.city, r.district].filter(Boolean))].join(" ");
+        return [label, r.count, () => {
+          $id("placesDialog").close();
+          $id("query").value = query;
+          runSearch(query);
+        }];
+      });
+    } else if (tab === "months") {
+      items = data.months.map((m) => [m.month, m.count, null]);
+    } else {
+      items = data.folders.map((f) => [f.path, f.count, null]);
+    }
+    const max = Math.max(1, ...items.map((i) => i[1]));
+    body.replaceChildren(...items.slice(0, 500).map(([label, count, go]) => placesRow(label, count, max, go)));
+    if (!items.length) body.textContent = "还没有带地点的照片。";
+    if (items.length > 500) {
+      const note = document.createElement("p");
+      note.className = "muted";
+      note.textContent = `只显示前 500 项，导出的 Excel 包含全部 ${items.length} 项。`;
+      body.append(note);
+    }
+  }
+
+  async function openPlacesDialog() {
+    const dialog = $id("placesDialog");
+    if (!dialog.open) dialog.showModal();
+    try {
+      state.places = await requestJson("/api/places");
+      const d = state.places;
+      let lead = `共 ${d.total.toLocaleString()} 个照片和视频，${d.with_place.toLocaleString()} 个有地点。点一个地区可以直接搜索。`;
+      if (d.pending) lead += ` 还有 ${d.pending.toLocaleString()} 个正在整理或原文件不在，稍后再看会更完整。`;
+      $id("placesLead").textContent = lead;
+      renderPlaces("regions");
+    } catch (err) {
+      $id("placesLead").textContent = err.message;
+    }
+  }
+
+  function bindPlacesEvents() {
+    const dialog = $id("placesDialog");
+    $id("openPlacesBtn").addEventListener("click", openPlacesDialog);
+    $id("closePlacesBtn").addEventListener("click", () => dialog.close());
+    dialog.addEventListener("click", (ev) => { if (ev.target === dialog) dialog.close(); });
+    document.querySelectorAll("[data-places-tab]").forEach((b) => {
+      b.addEventListener("click", () => renderPlaces(b.dataset.placesTab));
+    });
+    $id("placesLocated").addEventListener("change", (ev) => {
+      $id("placesExport").href = `/api/places/export.xlsx?located=${ev.target.checked ? 1 : 0}`;
+    });
+    $id("placesExport").addEventListener("click", () => showToast("正在生成 Excel，照片很多时需要稍等。"));
+  }
+
   // ---------------------------------------------------------------- events / startup
   function bindEvents() {
     $id("searchForm").addEventListener("submit", (ev) => {
@@ -1821,6 +1948,7 @@
     });
     $id("quitBtn").addEventListener("click", quitApp);
     bindPeopleEvents();
+    bindPlacesEvents();
 
     const dialog = $id("indexDialog");
     dialog.addEventListener("click", (ev) => {

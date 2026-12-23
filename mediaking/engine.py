@@ -17,6 +17,7 @@ from .db import DB
 from .indexer import index_folder
 from .metadata import video_capabilities
 from .people import PeopleStore
+from .places import index_names
 from .search import Hit, Library, SearchPage
 
 _STAT_KEYS = ("scanned", "new_or_changed", "photos", "videos", "audios", "skipped", "removed", "scan_errors", "protected", "moved",
@@ -153,10 +154,12 @@ class MediaEngine:
                 year_span=(int(years[0][:4]), int(years[1][:4]) + 1) if years[0] else None,
                 known_countries={r[0] for r in db.conn.execute(
                     "SELECT DISTINCT country FROM media WHERE country IS NOT NULL")},
+                place_names=index_names(map(dict, db.conn.execute(
+                    "SELECT DISTINCT province,city,district,township,village FROM media WHERE is_screen=1"))),
             )
             semantic = q.semantic.strip()
             pool = 5000
-            has_filter = bool(q.ranges or q.months or q.hours or q.weekdays or q.places or q.kind)
+            has_filter = bool(q.ranges or q.months or q.hours or q.weekdays or q.places or q.local_places or q.kind)
             if not semantic:
                 if not has_filter:
                     return []
