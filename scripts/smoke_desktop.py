@@ -79,7 +79,7 @@ def main() -> int:
             assert proc.wait(timeout=30) == 0
             took = time.time() - started
             print(f"quit took {took:.1f}s")
-            assert took < 10, "quitting is too slow"
+            assert took < 2, "quitting is too slow"
             print("Desktop smoke test PASSED: window, tray, single instance, clean exit")
             return 0
         except BaseException:

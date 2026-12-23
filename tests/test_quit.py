@@ -8,6 +8,8 @@ import textwrap
 import time
 import urllib.request
 
+import pytest
+
 APP = textwrap.dedent("""
     import sys, threading, time
     from pathlib import Path
@@ -68,3 +70,32 @@ def test_quit_during_a_busy_job_is_prompt_and_resumable(tmp_path):
     service = MediaService(tmp_path / "index.db")
     assert service.current_job()["state"] == "paused"
     service.close()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows process teardown")
+def test_ending_the_process_skips_slow_library_shutdown():
+    """onnxruntime busy in another thread made the normal Windows exit take seconds to minutes."""
+    code = textwrap.dedent("""
+        import threading, time
+        import numpy as np, onnx, onnxruntime as ort
+        from onnx import TensorProto as T, helper as h
+        from mediaking.proc import end_process
+        w = h.make_tensor("w", T.FLOAT, [64, 3, 7, 7], np.random.rand(64 * 3 * 49).astype("f"))
+        g = h.make_graph([h.make_node("Conv", ["x", "w"], ["y"])], "g",
+                         [h.make_tensor_value_info("x", T.FLOAT, [1, 3, 640, 640])],
+                         [h.make_tensor_value_info("y", T.FLOAT, None)], [w])
+        m = h.make_model(g, opset_imports=[h.make_opsetid("", 13)]); m.ir_version = 8
+        s = ort.InferenceSession(m.SerializeToString(), providers=["CPUExecutionProvider"])
+        x = np.random.rand(1, 3, 640, 640).astype("f")
+        def busy():
+            while True: s.run(None, {"x": x})
+        threading.Thread(target=busy).start()
+        time.sleep(1)
+        print("END", flush=True)
+        end_process()
+    """)
+    proc = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE)
+    assert b"END" in proc.stdout.readline()
+    start = time.time()
+    assert proc.wait(timeout=20) == 0
+    assert time.time() - start < 1

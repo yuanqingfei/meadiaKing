@@ -30,6 +30,7 @@ from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 from . import __version__, config, diagnostics, place_report
 from .people import PeopleError
+from .proc import end_process
 from .report import BROWSER_IMAGES, thumb_jpeg, view_jpeg
 from .service import MediaService, ServiceError
 
@@ -816,7 +817,7 @@ def serve_app(*, db_path: str | Path | None = None, port: int = 8765,
                 stream.flush()
             except Exception:  # noqa: BLE001
                 pass
-        os._exit(0)
+        end_process()
 
     def begin_exit() -> None:
         if quitting.is_set():
