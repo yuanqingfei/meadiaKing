@@ -80,7 +80,7 @@ jobs:
         run: |
           python -m venv .venv-pack
           .venv-pack\Scripts\python.exe -m pip install --upgrade pip
-          .venv-pack\Scripts\python.exe -m pip install "pillow>=10" "pillow-heif>=0.16" "rawpy>=0.21" "pystray>=0.19" "numpy>=1.26" "psutil>=5.9" "imageio-ffmpeg>=0.5" "onnxruntime>=1.20" "pyinstaller>=6.0"
+          .venv-pack\Scripts\python.exe -m pip install "pillow>=10" "pillow-heif>=0.16" "rawpy>=0.21" "pystray>=0.19" "pywebview>=5.0" "numpy>=1.26" "psutil>=5.9" "imageio-ffmpeg>=0.5" "onnxruntime>=1.20" "pyinstaller>=6.0"
           .venv-pack\Scripts\python.exe -m pip install --no-deps -e .
           if (-not (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe") -and -not (Test-Path "C:\Program Files\Inno Setup 6\ISCC.exe")) {
             choco install innosetup --no-progress -y
@@ -133,6 +133,7 @@ jobs:
               srv_env = env.copy()
               srv_env["MEDIAKING_DESKTOP_PORT"] = "18765"
               srv_env["MEDIAKING_NO_BROWSER"] = "1"
+              srv_env["MEDIAKING_NO_TRAY"] = "1"
               proc = subprocess.Popen([str(exe)], env=srv_env)
               base = "http://127.0.0.1:18765"
 

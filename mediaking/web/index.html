@@ -209,6 +209,19 @@
         <span id="autoIndexHint" class="muted">适合配合 Syncthing 或手机上传自动入库</span>
       </div>
 
+      <div id="remoteAccessBox" class="remote-access-box" hidden>
+        <label class="remote-toggle-label">
+          <input type="checkbox" id="remoteEnableToggle">
+          <span>允许手机浏览器访问（同一局域网 / Tailscale，不影响桌面独立窗口）</span>
+        </label>
+        <div class="remote-controls">
+          <input id="remotePasswordInput" type="password" autocomplete="new-password"
+                 placeholder="设置手机访问口令（开启必填）">
+          <button class="btn btn-ghost btn-sm" id="saveRemoteBtn" type="button">保存远程设置</button>
+        </div>
+        <p id="remoteUrlsHint" class="muted remote-urls-hint"></p>
+      </div>
+
       <div id="videoCapability" class="capability-note" hidden></div>
 
       <div class="dialog-note">

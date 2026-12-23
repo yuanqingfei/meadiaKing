@@ -1320,3 +1320,48 @@ progress::-moz-progress-bar { background: linear-gradient(90deg, var(--accent), 
 }
 .picker-footer-actions { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
 
+.remote-access-box {
+  margin-top: 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--line-soft);
+  border-radius: 12px;
+  background: rgba(12, 16, 23, 0.55);
+}
+.remote-toggle-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--fg);
+  cursor: pointer;
+}
+.remote-toggle-label input { accent-color: var(--accent); width: 15px; height: 15px; }
+.remote-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
+#remotePasswordInput {
+  flex: 1 1 220px;
+  min-width: 0;
+  height: 34px;
+  padding: 0 11px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: #0c1017;
+  color: var(--fg);
+  font-size: 12.5px;
+  outline: 0;
+}
+#remotePasswordInput:focus {
+  border-color: rgba(245, 176, 65, 0.75);
+  box-shadow: 0 0 0 3px rgba(245, 176, 65, 0.1);
+}
+.remote-urls-hint {
+  margin: 8px 0 0;
+  font-size: 12px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}

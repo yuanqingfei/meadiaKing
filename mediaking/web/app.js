@@ -42,6 +42,8 @@
     pickerCurrent: "",
     pickerParent: null,
     pickerNativeAvailable: false,
+    remote: false,
+    resident: false,
   };
 
   // ---------------------------------------------------------------- utilities
@@ -777,6 +779,7 @@
     populateFolderField(state.stats, false);
     const dialog = $id("indexDialog");
     if (!dialog.open) dialog.showModal();
+    if (!state.remote) loadRemoteSettings();
   }
 
   // ---------------------------------------------------------------- folder picker dialog
@@ -1254,6 +1257,67 @@
     }
   }
 
+  function renderRemoteSettings(info) {
+    const box = $id("remoteAccessBox");
+    if (!box || !info) return;
+    box.hidden = false;
+    $id("remoteEnableToggle").checked = Boolean(info.configured_remote || info.active_remote);
+    const pwdInput = $id("remotePasswordInput");
+    pwdInput.placeholder = info.has_password
+      ? "已设置访问口令（留空保持不变，或输入新口令）"
+      : "设置手机访问口令（开启必填）";
+    const hint = $id("remoteUrlsHint");
+    const parts = [];
+    if (info.restart_required) {
+      parts.push("已保存设置，请重启一次 MediaKing 以切换网络监听地址。");
+    } else if (info.active_remote) {
+      const urls = Array.isArray(info.lan_urls) ? info.lan_urls : [];
+      parts.push(
+        urls.length
+          ? `手机浏览器可访问：${urls.join("  或  ")}`
+          : `已监听 ${info.bind_host}:${info.port}，可在同一局域网或 Tailscale 网络通过电脑 IP 访问。`
+      );
+    } else {
+      parts.push("当前仅限本机访问；勾选并设置口令后，手机浏览器可通过局域网或 Tailscale 同时访问。");
+    }
+    hint.textContent = parts.join(" ");
+  }
+
+  async function loadRemoteSettings() {
+    if (state.remote) return;
+    try {
+      const info = await requestJson("/api/settings/remote");
+      renderRemoteSettings(info);
+    } catch (_err) {
+      const box = $id("remoteAccessBox");
+      if (box) box.hidden = true;
+    }
+  }
+
+  async function saveRemoteSettings() {
+    const remoteEnabled = Boolean($id("remoteEnableToggle").checked);
+    const password = $id("remotePasswordInput").value;
+    const btn = $id("saveRemoteBtn");
+    btn.disabled = true;
+    try {
+      const info = await postJson("/api/settings/remote", {
+        remote_enabled: remoteEnabled,
+        password,
+      });
+      $id("remotePasswordInput").value = "";
+      renderRemoteSettings(info);
+      showToast(
+        info.restart_required
+          ? "已保存远程设置，重启 MediaKing 后生效。"
+          : "远程访问设置已保存。"
+      );
+    } catch (err) {
+      showToast(err.message || String(err), true);
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
   async function handleLogin(ev) {
     ev.preventDefault();
     const pwd = $id("loginPassword").value;
@@ -1360,6 +1424,7 @@
       uploadFiles(ev.target.files);
     });
     $id("autoIndexSelect").addEventListener("change", saveAutoIndex);
+    $id("saveRemoteBtn").addEventListener("click", saveRemoteSettings);
     $id("loginForm").addEventListener("submit", handleLogin);
     $id("logoutBtn").addEventListener("click", handleLogout);
 
@@ -1442,6 +1507,7 @@
       health = await requestJson("/api/health");
       if (health && health.version) $id("versionInfo").textContent = `MediaKing v${health.version}`;
       if (health && health.remote) {
+        state.remote = true;
         $id("quitBtn").hidden = true;
         $id("localBadgeText").textContent = "私有直连 · 本机存储";
       }

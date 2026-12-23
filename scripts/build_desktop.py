@@ -181,6 +181,10 @@ def pyinstaller(no_model: bool, backend: str) -> Path:
         "--collect-all", "rawpy",
         "--collect-all", "pystray",
     ]
+    import importlib.util
+    for pkg in ("webview", "pythonnet", "clr_loader"):
+        if importlib.util.find_spec(pkg) is not None:
+            cmd.extend(["--collect-all", pkg])
     if backend == "onnx":
         cmd.extend([
             "--collect-all", "onnxruntime",

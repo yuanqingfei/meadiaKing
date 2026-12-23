@@ -153,10 +153,17 @@ def cmd_stats(args):
 def cmd_serve(args):
     from .server import serve_app
     try:
+        open_ui = bool(args.open or args.window or args.browser)
+        if args.browser:
+            ui_mode = "browser"
+        elif args.window:
+            ui_mode = "window"
+        else:
+            ui_mode = "browser"
         serve_app(
-            db_path=args.db, port=args.port, open_browser=args.open,
+            db_path=args.db, port=args.port, open_browser=open_ui,
             host=args.host, password=args.password, allow_no_auth=args.allow_no_auth,
-            auto_index_minutes=args.auto_index_minutes, tray=args.tray,
+            auto_index_minutes=args.auto_index_minutes, tray=args.tray, ui_mode=ui_mode,
         )
     except ValueError as exc:
         sys.exit(str(exc))
@@ -230,6 +237,8 @@ def main(argv=None):
     s.add_argument("--auto-index-minutes", type=int, default=None,
                    help="periodically scan indexed folders every N minutes (0 disables)")
     s.add_argument("--open", action="store_true", help="open the local URL in the default browser")
+    s.add_argument("--window", action="store_true", help="open in a standalone desktop software window instead of a browser tab")
+    s.add_argument("--browser", action="store_true", help="open in the default web browser")
     s.add_argument("--tray", action="store_true", help="run with a background resident system tray icon")
     s.set_defaults(func=cmd_serve)
 
