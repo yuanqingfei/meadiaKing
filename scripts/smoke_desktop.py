@@ -86,8 +86,14 @@ def check_export(home: Path) -> None:
             edits = [h for h in children(dialog) if class_name(h) == "Edit" and user32.GetDlgCtrlID(h) == 1001]
             print("dialog edits:", [(class_name(h), user32.GetDlgCtrlID(h)) for h in children(dialog) if "Edit" in class_name(h)])
             if edits:
-                user32.SendMessageW(edits[0], 0x000C, 0, str(target))       # WM_SETTEXT
-                time.sleep(0.5)
+                time.sleep(2)                                               # let it fill in its own name first
+                user32.PostMessageW(edits[0], 0x00B1, 0, -1)                # select all, then type like a user
+                for char in str(target):
+                    user32.PostMessageW(edits[0], 0x0102, ord(char), 0)
+                time.sleep(1)
+                buf = ctypes.create_unicode_buffer(512)
+                user32.SendMessageW(edits[0], 0x000D, 512, buf)
+                print("typed:", buf.value)
                 user32.PostMessageW(dialog, 0x0111, 1, 0)                   # Save
                 done = True
     thread.join(5)
