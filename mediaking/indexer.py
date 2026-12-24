@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import os
+import stat
 import subprocess
+import sys
 import tempfile
 import time
 from collections.abc import Callable
@@ -24,19 +26,52 @@ from .proc import HIDDEN
 from .screen import ScreenDetector
 
 
-def iter_media(root: Path, onerror=None):
-    for dirpath, dirnames, filenames in os.walk(root, onerror=onerror):
-        dirnames[:] = [d for d in dirnames if not d.startswith(".")]
-        for fn in filenames:
-            if fn.startswith("."):
+def _is_link(entry) -> bool:
+    if entry.is_symlink():
+        return True
+    # A Windows junction (Python < 3.12 does not report it as a link).
+    return (sys.platform == "win32"
+            and entry.stat(follow_symlinks=False).st_reparse_tag == stat.IO_REPARSE_TAG_MOUNT_POINT)
+
+
+def scan_media(root: Path, onerror=None):
+    """Yield ``(path, kind, directory entry)``. Links to other folders are not followed.
+
+    On Windows the entry already carries size and time, so an unchanged file need not be opened."""
+    folders = [os.fspath(root)]
+    while folders:
+        folder = folders.pop()
+        try:
+            with os.scandir(folder) as it:
+                entries = list(it)
+        except OSError as exc:
+            if onerror is not None:
+                onerror(exc)
+            continue
+        below = []
+        for entry in entries:
+            if entry.name.startswith("."):
                 continue
-            ext = os.path.splitext(fn)[1].lower()
-            if ext in config.IMAGE_EXT:
-                yield Path(dirpath) / fn, "photo"
-            elif ext in config.VIDEO_EXT:
-                yield Path(dirpath) / fn, "video"
-            elif ext in config.AUDIO_EXT:
-                yield Path(dirpath) / fn, "audio"
+            try:
+                if entry.is_dir():
+                    if not _is_link(entry):
+                        below.append(entry.path)
+                    continue
+            except OSError as exc:
+                if onerror is not None:
+                    onerror(exc)
+                continue
+            ext = os.path.splitext(entry.name)[1].lower()
+            kind = ("photo" if ext in config.IMAGE_EXT else "video" if ext in config.VIDEO_EXT
+                    else "audio" if ext in config.AUDIO_EXT else None)
+            if kind:
+                yield entry.path, kind, entry
+        folders.extend(reversed(below))
+
+
+def iter_media(root: Path, onerror=None):
+    for path, kind, _ in scan_media(root, onerror):
+        yield Path(path), kind
 
 
 def _file_key(st):
@@ -228,12 +263,21 @@ def hide_media(db: DB, ids: list[int]) -> list[int]:
     return done
 
 
+_NO_WORK = dict.fromkeys(("scanned", "new_or_changed", "photos", "videos", "audios", "skipped", "removed",
+                          "excluded_screen", "reclassified", "ocr_processed", "ocr_with_text", "deferred", "moved",
+                          "protected", "scan_errors"), 0)
+
+
 def index_folder(root: Path, db: DB, model_name: str = config.MODEL_NAME, batch_size: int = 32,
                  prune: bool = True, progress: Callable[[dict], None] | None = None,
                  *, allow_large_prune: bool = False, defer_ocr: bool = False,
                  min_file_age: float = 0.0,
-                 checkpoint: Callable[[], None] = lambda: None) -> dict:
-    """Index a folder incrementally.
+                 checkpoint: Callable[[], None] = lambda: None,
+                 scanned: Callable[[], None] = lambda: None) -> dict:
+    """Index a folder incrementally: list its files, then process what is new or changed.
+
+    The list of files to process is stored before the work starts, so an interrupted run can go on
+    with ``finish_todo`` instead of listing everything again. ``scanned`` is called at that point.
 
     ``progress`` is an optional UI-facing hook. It receives small JSON-safe event dicts
     (``scan`` / ``photos`` / ``videos``) and is never allowed to break an index run.
@@ -271,18 +315,33 @@ def index_folder(root: Path, db: DB, model_name: str = config.MODEL_NAME, batch_
         scan_errors += 1
         print(f"  ! scan: {exc}", flush=True)
 
-    for path, kind in iter_media(root, onerror=scan_error):
+    base, real_base = os.fspath(root), str(root.resolve())
+    for path, kind, entry in scan_media(root, onerror=scan_error):
         checkpoint()
         try:
-            rp = str(path.resolve())
-            st = path.stat()
+            # Links are not followed, so only the root itself can have another real name.
+            linked = entry.is_symlink()
+            rp = os.path.realpath(path) if linked else os.path.join(real_base, os.path.relpath(path, base)) \
+                if base != real_base else path
+            st = entry.stat()
+            old = existing.get(rp)
+            if st.st_nlink == 0 and not linked:
+                # Windows: this came with the folder listing. Opening the file as well is slow on hard
+                # disks and network drives, and needed only for its identity (hard links, moved files).
+                if old and old[4] and old[1] == st.st_mtime and old[2] == st.st_size:
+                    seen.add(rp)
+                    if len(seen) % 1000 == 0:
+                        emit({"stage": "scanning", "scanned": len(seen)})
+                    continue
+                if existing:
+                    st = os.stat(path)
         except (OSError, RuntimeError) as exc:
             scan_error(exc)
             continue
+        path = Path(path)
         seen.add(rp)
         if len(seen) % 1000 == 0:
             emit({"stage": "scanning", "scanned": len(seen)})
-        old = existing.get(rp)
         key = _file_key(st)
         if old and old[1] == st.st_mtime and old[2] == st.st_size and old[4] in (None, key):
             if key and old[4] is None:
@@ -329,11 +388,7 @@ def index_folder(root: Path, db: DB, model_name: str = config.MODEL_NAME, batch_
     candidates.clear()
     key_updates.clear()
 
-    stats = {"scanned": len(seen), "new_or_changed": len(todo), "photos": 0, "videos": 0, "audios": 0,
-             "skipped": 0, "removed": 0, "excluded_screen": 0, "reclassified": 0,
-             "ocr_processed": 0, "ocr_with_text": 0, "deferred": deferred}
-    stats["moved"] = moved
-    stats["protected"] = 0
+    stats = {**_NO_WORK, "scanned": len(seen), "new_or_changed": len(todo), "deferred": deferred, "moved": moved}
     if prune:
         gone = []
         in_root = 0
@@ -372,7 +427,59 @@ def index_folder(root: Path, db: DB, model_name: str = config.MODEL_NAME, batch_
             print(f"  ! retained {stats['protected']} unseen records under {root}", flush=True)
     stats["scan_errors"] = scan_errors
     del existing, seen
+    db.save_todo(real_base, todo)
+    scanned()
     emit({"stage": "scan", "scanned": stats["scanned"], "pending": len(todo), "removed": stats["removed"]})
+    return _process(root, db, todo, stats, model_name=model_name, batch_size=batch_size, emit=emit,
+                    checkpoint=checkpoint, defer_ocr=defer_ocr, gaz=gaz)
+
+
+def finish_todo(root: Path, db: DB, model_name: str = config.MODEL_NAME, batch_size: int = 32,
+                progress: Callable[[dict], None] | None = None, *, min_file_age: float = 0.0,
+                checkpoint: Callable[[], None] = lambda: None) -> dict | None:
+    """Process what an interrupted run left over, without listing the folder. ``None``: nothing left.
+
+    The list may be old, so every file is looked at again first: one that is gone, already done or
+    just being written is left to the next scan."""
+    root = Path(root).expanduser()
+    todo = db.todo(str(root.resolve()))
+    if not todo:
+        return None
+
+    def emit(event: dict):
+        if progress is not None:
+            try:
+                progress(event)
+            except Exception:
+                pass
+
+    def wanted(path: Path) -> bool:
+        try:
+            st = path.stat()
+        except OSError:
+            _require_root(root)
+            return False
+        if min_file_age > 0 and 0 <= (time.time() - st.st_mtime) < min_file_age:
+            return False
+        row = db.conn.execute("SELECT mtime,size FROM media WHERE path=?", (str(path),)).fetchone()
+        return row is None or (row[0], row[1]) != (st.st_mtime, st.st_size)
+
+    emit({"stage": "leftover", "pending": len(todo)})
+    stats = {**_NO_WORK, "new_or_changed": len(todo)}
+    return _process(root, db, todo, stats, model_name=model_name, batch_size=batch_size, emit=emit,
+                    checkpoint=checkpoint, defer_ocr=True, gaz=Gazetteer(config.DATA_DIR), wanted=wanted)
+
+
+def _require_root(root: Path) -> None:
+    """A drive unplugged during the run must stop it, not mark every remaining file as unreadable."""
+    if not root.is_dir():
+        raise NotADirectoryError(f"文件夹已断开：{root}。重新连接后再次开始索引，会接着完成剩下的文件。")
+
+
+def _process(root: Path, db: DB, todo: list[tuple[Path, str]], stats: dict, *, model_name: str, batch_size: int,
+             emit: Callable[[dict], None], checkpoint: Callable[[], None], defer_ocr: bool, gaz: Gazetteer,
+             wanted: Callable[[Path], bool] = lambda path: True) -> dict:
+    real_root = str(root.resolve())
     # Audio never receives a screen score. Only stored visual vectors can be rescored.
     unscored = db.conn.execute(
         "SELECT 1 FROM media m JOIN vectors v ON v.media_id=m.id "
@@ -413,6 +520,7 @@ def index_folder(root: Path, db: DB, model_name: str = config.MODEL_NAME, batch_
         print("  ! 未找到 ffmpeg：视频会被跳过。请安装 FFmpeg，或安装 imageio-ffmpeg 后重试。", flush=True)
 
     def skip(path, exc):
+        _require_root(root)
         print(f"  ! skip {path}: {exc}", flush=True)
         stats["skipped"] += 1
         emit({"stage": "skip", "path": str(path), "error": str(exc)})
@@ -451,6 +559,8 @@ def index_folder(root: Path, db: DB, model_name: str = config.MODEL_NAME, batch_
         items = []
         for p in batch:
             checkpoint()
+            if not wanted(p):
+                continue
             try:
                 rec = _record(p, "photo", read_image_meta(p), gaz)
                 items.append((rec, load_image(p)))
@@ -458,6 +568,7 @@ def index_folder(root: Path, db: DB, model_name: str = config.MODEL_NAME, batch_
                 skip(p, exc)
         if items:
             store_photos(items)
+        db.todo_done(real_root, batch)
         done = min(i + batch_size, len(photos))
         print(f"  photos {done}/{len(photos)}  ({time.time() - t0:.0f}s)", flush=True)
         emit({"stage": "photos", "done": done, "total": len(photos)})
@@ -467,7 +578,11 @@ def index_folder(root: Path, db: DB, model_name: str = config.MODEL_NAME, batch_
         if not ffmpeg_ok:
             print("  ! 未找到 ffmpeg，跳过视频（照片不受影响；安装 ffmpeg 后再次索引即可补上）")
             stats["skipped"] += len(videos)
+            db.todo_done(real_root, videos)
             break
+        if not wanted(p):
+            db.todo_done(real_root, [p])
+            continue
         try:
             meta = read_video_meta(p)
             frames = extract_frames(p, meta.duration)
@@ -489,11 +604,15 @@ def index_folder(root: Path, db: DB, model_name: str = config.MODEL_NAME, batch_
             with db.conn:
                 db.upsert_media(rec, vectors)
             stats["excluded_screen" if blocked else "videos"] += 1
+        db.todo_done(real_root, [p])
         print(f"  videos {j}/{len(videos)}  ({time.time() - t0:.0f}s)", flush=True)
         emit({"stage": "videos", "done": j, "total": len(videos)})
 
     for k, p in enumerate(audios, 1):
         checkpoint()
+        if not wanted(p):
+            db.todo_done(real_root, [p])
+            continue
         try:
             meta = read_audio_meta(p)
             rec = _record(p, "audio", meta, gaz)
@@ -503,6 +622,7 @@ def index_folder(root: Path, db: DB, model_name: str = config.MODEL_NAME, batch_
             with db.conn:
                 db.upsert_media(rec, [])
             stats["audios"] += 1
+        db.todo_done(real_root, [p])
         print(f"  audios {k}/{len(audios)}  ({time.time() - t0:.0f}s)", flush=True)
         emit({"stage": "audio", "done": k, "total": len(audios)})
 

@@ -1008,6 +1008,7 @@
     let label = "";
     let detail = "";
     let pct = null;
+    const step = p.leftover ? "先完成上次剩余的：" : "第 2 步：";
 
     if (job.state === "queued") {
       label = "排队中…";
@@ -1018,8 +1019,11 @@
         case "folder":
           detail = `准备处理：${p.folder || ""}`;
           break;
+        case "leftover":
+          detail = `先完成上次剩余的 ${Number(p.pending || 0).toLocaleString()} 个文件，不用重新清点；做完后再检查新增和变化的文件。正在加载模型…`;
+          break;
         case "scanning":
-          detail = `第 1 步 / 共 2 步：正在清点文件，已发现 ${p.scanned} 个（尚未开始索引，此时中断不会保留进度）`;
+          detail = p.recheck ? `正在检查新增和变化的文件，已检查 ${p.scanned} 个（已索引的内容都已保存）` : `第 1 步 / 共 2 步：正在清点文件，已发现 ${p.scanned} 个（尚未开始索引，此时中断不会保留进度）`;
           break;
         case "scan":
           detail = `共 ${p.scanned ?? 0} 个文件，其中 ${Math.max(0, (p.scanned ?? 0) - (p.pending ?? 0))} 个无需处理，待索引 ${p.pending ?? 0} 个`;
@@ -1030,15 +1034,15 @@
           break;
         case "photos":
           pct = p.total ? (Number(p.done) / Number(p.total)) * 100 : null;
-          detail = `第 2 步：正在索引照片 ${p.done ?? 0} / ${p.total ?? 0}${savedNote}`;
+          detail = `${step}正在索引照片 ${p.done ?? 0} / ${p.total ?? 0}${savedNote}`;
           break;
         case "videos":
           pct = p.total ? (Number(p.done) / Number(p.total)) * 100 : null;
-          detail = `第 2 步：正在索引视频 ${p.done ?? 0} / ${p.total ?? 0}${savedNote}`;
+          detail = `${step}正在索引视频 ${p.done ?? 0} / ${p.total ?? 0}${savedNote}`;
           break;
         case "audio":
           pct = p.total ? (Number(p.done) / Number(p.total)) * 100 : null;
-          detail = `第 2 步：正在索引音频 ${p.done ?? 0} / ${p.total ?? 0}${savedNote}`;
+          detail = `${step}正在索引音频 ${p.done ?? 0} / ${p.total ?? 0}${savedNote}`;
           break;
         case "ocr":
           pct = p.total ? (Number(p.done) / Number(p.total)) * 100 : null;

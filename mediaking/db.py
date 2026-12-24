@@ -58,6 +58,12 @@ CREATE TABLE IF NOT EXISTS faces(
 );
 CREATE INDEX IF NOT EXISTS idx_faces_media ON faces(media_id);
 CREATE INDEX IF NOT EXISTS idx_faces_person ON faces(person_id);
+CREATE TABLE IF NOT EXISTS index_todo(
+    root TEXT NOT NULL,
+    path TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    PRIMARY KEY(root, path)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS face_scan(
     media_id INTEGER PRIMARY KEY REFERENCES media(id) ON DELETE CASCADE,
     version INTEGER NOT NULL,
@@ -112,6 +118,22 @@ class DB:
     def set_kv(self, key: str, value: str):
         self.conn.execute("INSERT OR REPLACE INTO kv(key,value) VALUES(?,?)", (key, value))
         self.conn.commit()
+
+    # ---------------------------------------------------------------- files found but not indexed yet
+    def save_todo(self, root: str, items) -> None:
+        """Remember what a finished scan of ``root`` still has to do; replaces the previous list."""
+        with self.conn:
+            self.conn.execute("DELETE FROM index_todo WHERE root=?", (root,))
+            self.conn.executemany("INSERT OR IGNORE INTO index_todo(root,path,kind) VALUES(?,?,?)",
+                                  ((root, str(path), kind) for path, kind in items))
+
+    def todo(self, root: str) -> list[tuple[Path, str]]:
+        return [(Path(r[0]), r[1]) for r in self.conn.execute(
+            "SELECT path,kind FROM index_todo WHERE root=? ORDER BY path", (root,))]
+
+    def todo_done(self, root: str, paths) -> None:
+        with self.conn:
+            self.conn.executemany("DELETE FROM index_todo WHERE root=? AND path=?", ((root, str(p)) for p in paths))
 
     # ---------------------------------------------------------------- media
     def existing(self) -> dict[str, tuple[int, float, int, float | None, str | None]]:

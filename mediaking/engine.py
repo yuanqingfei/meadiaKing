@@ -14,7 +14,7 @@ from pathlib import Path
 
 from . import config
 from .db import DB
-from .indexer import index_folder
+from .indexer import finish_todo, index_folder
 from .metadata import video_capabilities
 from .ocr import is_available as ocr_available
 from .people import PeopleStore
@@ -221,6 +221,43 @@ class MediaEngine:
         return Memories(self.library(), gap_hours=gap_hours)
 
     # ------------------------------------------------------------------ write API
+    @staticmethod
+    def _index_model(db: DB, wanted: str | None) -> str:
+        stored = db.get_kv("model")
+        if stored and wanted and stored != wanted:
+            raise ValueError(f"索引使用的模型是 {stored}，与请求的 {wanted} 不一致")
+        return wanted or stored or config.MODEL_NAME
+
+    def _rounds(self, change: Callable[[dict], None] = lambda rounds: None) -> dict:
+        """Unfinished runs: folders of the run -> those whose files were listed already."""
+        db = DB(self.db_path)
+        try:
+            try:
+                rounds = json.loads(db.get_kv("index_rounds") or "{}")
+            except ValueError:
+                rounds = {}
+            before = json.dumps(rounds)
+            change(rounds)
+            if json.dumps(rounds) != before:
+                db.set_kv("index_rounds", json.dumps(rounds, ensure_ascii=False))
+            return rounds
+        finally:
+            db.conn.close()
+
+    def _index_round(self, roots: list[Path]) -> tuple[str, list[str]]:
+        key = "\n".join(sorted(map(str, roots)))
+        return key, self._rounds().get(key, [])
+
+    def _mark_listed(self, key: str, root: str | None) -> None:
+        """``None``: the whole run is finished."""
+        def change(rounds: dict):
+            if root is None:
+                rounds.pop(key, None)
+            elif root not in rounds.setdefault(key, []):
+                rounds[key].append(root)
+
+        self._rounds(change)
+
     def index(self, folders: Iterable[str | Path], *, model_name: str | None = None,
               batch_size: int = 32, progress: Callable[[dict], None] | None = None,
               checkpoint: Callable[[], None] = lambda: None, defer_ocr: bool = False,
@@ -252,28 +289,47 @@ class MediaEngine:
         mutated = True
         with self._index_lock:
             try:
+                # An interrupted run goes on where it stopped: first the files it had already found,
+                # then the folders it had not looked at, and only at the end a new look at the others.
+                round_key, listed = self._index_round(roots)
+                resumed = bool(listed)
                 for root in roots:
                     db = DB(self.db_path)
                     try:
-                        stored = db.get_kv("model")
-                        if stored and model_name and stored != model_name:
-                            raise ValueError(f"索引使用的模型是 {stored}，与请求的 {model_name} 不一致")
-                        model = model_name or stored or config.MODEL_NAME
+                        def on_leftover(event: dict, _root=str(root)):
+                            emit({"folder": _root, "leftover": True, **event})
+
+                        stats = finish_todo(root, db, model_name=self._index_model(db, model_name), batch_size=batch_size,
+                                            progress=on_leftover, checkpoint=checkpoint, min_file_age=min_file_age)
+                    finally:
+                        db.conn.close()
+                    if stats is not None:
+                        per_folder[str(root)] = stats
+                        resumed = True
+                for root in sorted(roots, key=lambda r: str(r) in listed):
+                    db = DB(self.db_path)
+                    try:
+                        model = self._index_model(db, model_name)
 
                         def on_event(event: dict, _root=str(root)):
                             payload = dict(event)
                             payload.setdefault("folder", _root)
+                            if resumed and payload.get("stage") in ("scanning", "scan"):
+                                payload["recheck"] = True
                             emit(payload)
 
                         emit({"stage": "folder", "folder": str(root)})
                         stats = index_folder(root, db, model_name=model, batch_size=batch_size,
                                              progress=on_event, checkpoint=checkpoint,
-                                             defer_ocr=defer_ocr, min_file_age=min_file_age)
-                        stats = dict(stats)
+                                             defer_ocr=defer_ocr, min_file_age=min_file_age,
+                                             scanned=lambda r=str(root): self._mark_listed(round_key, r))
+                        before = per_folder.get(str(root), {})
+                        stats = {k: v + before.get(k, 0) for k, v in stats.items()}
                     finally:
                         db.conn.close()
                     per_folder[str(root)] = stats
                     emit({"stage": "folder_done", "folder": str(root), "stats": stats})
+                self._mark_listed(round_key, None)
                 mutated = any(
                     s.get(k, 0)
                     for s in per_folder.values()
