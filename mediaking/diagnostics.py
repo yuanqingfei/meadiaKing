@@ -130,6 +130,7 @@ def _index_section(db_path: Path) -> list[str]:
             f"有定位 {one('SELECT count(*) FROM media WHERE lat IS NOT NULL')}；"
             f"有地址 {one('SELECT count(*) FROM media WHERE place_source IS NOT NULL')}；"
             f"向量 {one('SELECT count(*) FROM vectors')}",
+            f"上次清点后尚未处理 {one('SELECT count(*) FROM index_todo')}",
             f"文字识别已处理 {one('SELECT count(*) FROM ocr_text')}；人脸 {one('SELECT count(*) FROM faces')}；"
             f"人物识别{'已开启' if db.get_kv('faces_enabled') == '1' else '未开启'}",
         ]

@@ -33,11 +33,10 @@ def test_incomplete_walk_blocks_prune_even_with_override(library, monkeypatch):
     root, db = library
     seed(db, root / "gone.jpg")
 
-    def walk(root, onerror):
-        onerror(PermissionError("offline"))
-        return iter(())
+    def scandir(folder):
+        raise PermissionError("offline")
 
-    monkeypatch.setattr(indexer.os, "walk", walk)
+    monkeypatch.setattr(indexer.os, "scandir", scandir)
     stats = indexer.index_folder(root, db, allow_large_prune=True)
     assert stats["protected"] == stats["scan_errors"] == len(db.existing()) == 1
     assert stats["removed"] == 0
@@ -46,7 +45,15 @@ def test_incomplete_walk_blocks_prune_even_with_override(library, monkeypatch):
 def test_stat_error_blocks_prune(library, monkeypatch):
     root, db = library
     seed(db, root / "old.jpg")
-    monkeypatch.setattr(indexer, "iter_media", lambda *a, **kw: [(root / "missing.jpg", "photo")])
+
+    class Vanished:
+        def is_symlink(self):
+            return False
+
+        def stat(self):
+            raise FileNotFoundError("missing.jpg")
+
+    monkeypatch.setattr(indexer, "scan_media", lambda *a, **kw: [(str(root / "missing.jpg"), "photo", Vanished())])
     stats = indexer.index_folder(root, db)
     assert stats["scan_errors"] == stats["protected"] == 1
 
