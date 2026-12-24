@@ -237,14 +237,29 @@ class DesktopWindowController:
             except Exception:
                 pass
 
+    def choose_save_path(self, folder: str, name: str, file_type: str) -> str | None:
+        """Native "save as" dialog of the app window; ``None`` when cancelled."""
+        window = self._window
+        if window is None:
+            from .service import ServiceError
+
+            raise ServiceError("no_window", "应用窗口没有打开", 409)
+        import webview
+
+        kind = webview.FileDialog.SAVE if hasattr(webview, "FileDialog") else webview.SAVE_DIALOG
+        chosen = window.create_file_dialog(kind, directory=folder, save_filename=name, file_types=(file_type,))
+        if isinstance(chosen, (tuple, list)):       # pywebview 6 returns a tuple, 5 a string
+            chosen = chosen[0] if chosen else None
+        return chosen or None
+
     def run_main_loop(self) -> None:
         """Create the native pywebview window and enter its GUI loop on the main thread."""
         import webview
 
-        webview.settings["ALLOW_DOWNLOADS"] = True      # Excel export; asks where to save
+        webview.settings["ALLOW_DOWNLOADS"] = True      # originals of files no browser can show
         self._window = webview.create_window(
             self.title,
-            self.url,
+            f"{self.url.rstrip('/')}/?app=window",      # the page saves exports through choose_save_path
             width=1280,
             height=860,
             min_size=(900, 620),

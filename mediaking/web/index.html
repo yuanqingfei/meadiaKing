@@ -20,7 +20,7 @@
       </a>
       <div class="topbar-actions">
         <span class="local-badge" id="localBadge"><span class="local-dot" aria-hidden="true"></span><span id="localBadgeText">全程本机运行</span></span>
-        <button class="btn btn-ghost" id="uploadBtn" type="button" title="从手机或本机上传照片、视频、音频并自动建立索引">上传媒体</button>
+        <button class="btn btn-ghost" id="uploadBtn" type="button" title="把手机里的照片、视频保存到这台电脑，不会传到网上">从手机导入</button>
         <input id="uploadInput" type="file" multiple accept="image/*,video/*,audio/*,.nef,.nrw,.cr3,.cr2,.crw,.raf,.dng,.raw,.arw,.srf,.sr2,.orf,.rw2,.rwl,.pef,.srw,.3fr,.iiq,.dcr,.kdc,.mrw,.erf,.heic,.heif,.avif,.tif,.tiff,.ac3" hidden>
         <button class="btn btn-ghost" id="openPeopleBtn" type="button">人物</button>
         <button class="btn btn-ghost" id="openPlacesBtn" type="button">地点</button>
@@ -214,7 +214,7 @@
           <option value="30">每 30 分钟自动巡检</option>
           <option value="60">每 60 分钟自动巡检</option>
         </select>
-        <span id="autoIndexHint" class="muted">适合配合 Syncthing 或手机上传自动入库</span>
+        <span id="autoIndexHint" class="muted">适合配合 Syncthing 或手机导入自动入库</span>
       </div>
 
       <div id="remoteAccessBox" class="remote-access-box" hidden>
@@ -343,6 +343,42 @@
       </div>
       <div id="excludedGrid" class="person-media"></div>
       <button class="btn btn-ghost btn-sm" id="moreExcludedBtn" type="button" hidden>显示更多</button>
+    </div>
+  </dialog>
+  <dialog id="importDialog" class="dialog small-dialog" aria-labelledby="importTitle">
+    <div class="dialog-inner">
+      <header class="dialog-head">
+        <div>
+          <h2 id="importTitle">从手机导入</h2>
+          <p class="muted">把手机里的照片、视频复制到这台电脑，存好后自动可以搜索。文件只在你的手机和电脑之间传送，不会传到网上。</p>
+        </div>
+        <button type="button" class="icon-btn" id="closeImportBtn" aria-label="关闭">✕</button>
+      </header>
+      <ol class="import-steps">
+        <li>在「相册与索引」里开启手机访问，用手机浏览器打开显示的地址。</li>
+        <li>在手机上点「从手机导入」，选照片或视频。</li>
+      </ol>
+      <p class="muted">保存位置：<span id="importFolder" class="path-text"></span></p>
+      <p class="muted">照片已经在这台电脑里的，直接添加所在的文件夹就行，不用再复制一份。</p>
+      <div class="dialog-actions">
+        <button type="button" class="btn btn-primary" id="importOpenIndexBtn">打开「相册与索引」</button>
+        <button type="button" class="btn btn-ghost" id="importPickBtn">从这台电脑选文件复制进来</button>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="savedDialog" class="dialog small-dialog" aria-labelledby="savedTitle">
+    <div class="dialog-inner">
+      <header class="dialog-head">
+        <div>
+          <h2 id="savedTitle">导出</h2>
+          <p id="savedText" class="path-text" role="status"></p>
+        </div>
+      </header>
+      <div class="dialog-actions">
+        <button type="button" class="btn btn-primary" id="savedOpenBtn">打开所在文件夹</button>
+        <button type="button" class="btn btn-ghost" id="savedCloseBtn">关闭</button>
+      </div>
     </div>
   </dialog>
   <dialog id="placesDialog" class="dialog places-dialog" aria-labelledby="placesTitle">

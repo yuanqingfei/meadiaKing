@@ -28,7 +28,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
-from . import __version__, config, diagnostics, place_report
+from . import __version__, config, place_report
+from .exports import Exporter, diagnostics_bytes, file_name
 from .people import PeopleError
 from .proc import end_process
 from .report import BROWSER_IMAGES, thumb_jpeg, view_jpeg
@@ -280,7 +281,7 @@ class MediaKingRequestHandler(BaseHTTPRequestHandler):
                 "/api/jobs/control", "/api/settings/auto-index", "/api/settings/remote",
                 "/api/fs/pick-native", "/api/ui/open", "/api/shutdown",
                 "/api/people/scan", "/api/people/update", "/api/people/merge", "/api/people/clear",
-                "/api/faces/assign", "/api/excluded",
+                "/api/faces/assign", "/api/excluded", "/api/export/save", "/api/export/reveal",
             )
             if path not in routes:
                 raise ServiceError("not_found", "接口不存在", 404)
@@ -383,6 +384,14 @@ class MediaKingRequestHandler(BaseHTTPRequestHandler):
                 folders = body.get("folders", body.get("folder"))
                 job = service.start_index(folders)
                 self._send_json(202, {"job": job})
+            elif path in ("/api/export/save", "/api/export/reveal"):
+                if not self._is_loopback_client():
+                    raise ServiceError("forbidden_remote_export", "仅允许在本机选择保存位置", 403)
+                exporter = self.server.exporter
+                if exporter is None:
+                    raise ServiceError("no_window", "应用窗口没有打开", 409)
+                self._send_json(200, exporter.reveal() if path.endswith("reveal") else
+                                exporter.save(body.get("what"), body.get("located") is not False))
             elif path == "/api/fs/pick-native":
                 if not self._is_loopback_client():
                     raise ServiceError("forbidden_remote_picker", "远程访问不支持弹出本机系统选择框，请在列表点选或直接输入路径", 403)
@@ -486,10 +495,8 @@ class MediaKingRequestHandler(BaseHTTPRequestHandler):
                 self._int_query(qs, "limit", 60, 1, 200)))
         elif path == "/api/diagnostics.txt":
             self._require_auth()
-            name = f"MediaKing诊断_{time.strftime('%Y%m%d_%H%M')}.txt"
-            text = "" if self.command == "HEAD" else diagnostics.build(service)
-            # The BOM and CRLF keep old Notepad versions readable.
-            self._send_bytes(200, text.replace("\n", "\r\n").encode("utf-8-sig"), "text/plain; charset=utf-8",
+            name = file_name("diagnostics")
+            self._send_bytes(200, b"" if self.command == "HEAD" else diagnostics_bytes(service), "text/plain; charset=utf-8",
                              extra_headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}"})
         elif path == "/api/jobs/current":
             self._require_auth()
@@ -561,7 +568,7 @@ class MediaKingRequestHandler(BaseHTTPRequestHandler):
             "Content-Disposition": f"inline; filename*=UTF-8''{quote(path.stem)}.jpg"})
 
     def _serve_places_export(self, located_only: bool):
-        name = f"照片地点_{time.strftime('%Y%m%d_%H%M')}.xlsx"
+        name = file_name("places")
         with tempfile.TemporaryFile() as f:
             place_report.export(self.server.service.engine.db_path, f, located_only=located_only)
             size = f.tell()
@@ -675,6 +682,7 @@ class MediaKingHTTPServer(ThreadingHTTPServer):
         self._login_failures: dict[str, list[float]] = {}
         self.resident_mode = False
         self.on_open_ui = None
+        self.exporter: Exporter | None = None       # only with the app window
         self.on_quit_request = None
         super().__init__(address, handler)
 
@@ -805,6 +813,7 @@ def serve_app(*, db_path: str | Path | None = None, port: int = 8765,
         storage_dir=data_home / "webview",
     )
     server.on_open_ui = win_ctrl.open_or_focus
+    server.exporter = Exporter(server.service, win_ctrl.choose_save_path)
 
     quitting = threading.Event()
 
