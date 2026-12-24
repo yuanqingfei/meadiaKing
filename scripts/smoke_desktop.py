@@ -83,7 +83,8 @@ def check_export(home: Path) -> None:
         for dialog in children(None):
             if done or class_name(dialog) != "#32770" or not user32.IsWindowVisible(dialog):
                 continue
-            edits = [h for h in children(dialog) if class_name(h) == "Edit"]
+            edits = [h for h in children(dialog) if class_name(h) == "Edit" and user32.GetDlgCtrlID(h) == 1001]
+            print("dialog edits:", [(class_name(h), user32.GetDlgCtrlID(h)) for h in children(dialog) if "Edit" in class_name(h)])
             if edits:
                 user32.SendMessageW(edits[0], 0x000C, 0, str(target))       # WM_SETTEXT
                 time.sleep(0.5)
