@@ -21,7 +21,7 @@
 
 ### 方式一：Windows 安装包（推荐普通用户）
 
-1. 前往 [Releases](https://github.com/yuanqingfei/meadiaKing/releases/latest) 下载 **`MediaKing-0.8-win-x64-setup.exe`**（无需管理员权限、无需安装 Python 或联网下载模型）。
+1. 前往 [Releases](https://github.com/yuanqingfei/meadiaKing/releases/latest) 下载 **`MediaKing-0.85-win-x64-setup.exe`**（无需管理员权限、无需安装 Python 或联网下载模型）。
    - 已内置无损 FP16 权重 / FP32 推理的 Chinese-CLIP ONNX 模型（与原 PyTorch FP32 余弦相似度 `0.9999997+`）、离线地名库与 FFmpeg。
 2. 安装后双击 **MediaKing**（首次未签名提示 SmartScreen 时选「更多信息 → 仍要运行」），会打开独立应用窗口。
 3. 在右上角 **「相册与索引」** 中填写本机照片目录，开始建立索引。
