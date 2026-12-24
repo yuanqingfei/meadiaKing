@@ -583,7 +583,7 @@ class MediaService:
         if not folders:
             raise ServiceError(
                 "no_folders",
-                "请先在「相册与索引」中添加至少一个相册文件夹，上传的文件会保存在该目录下。",
+                "请先在「相册与索引」中添加至少一个相册文件夹，导入的文件会保存在里面。",
                 400,
             )
         root_dir = Path(folders[0]).resolve()

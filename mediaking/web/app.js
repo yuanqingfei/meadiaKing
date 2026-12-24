@@ -140,7 +140,7 @@
         ? `上次巡检：${fmtClock(info.last_check_at)} · 每 ${mins} 分钟自动增量扫描`
         : `已开启，每 ${mins} 分钟自动巡检一次`;
     } else {
-      hint.textContent = "适合配合 Syncthing 或手机上传自动入库";
+      hint.textContent = "适合配合 Syncthing 或手机导入自动入库";
     }
   }
 
@@ -1254,7 +1254,7 @@
     try {
       for (let i = 0; i < files.length; i++) {
         const f = files[i];
-        btn.textContent = `上传中 ${i + 1}/${files.length}…`;
+        btn.textContent = `导入中 ${i + 1}/${files.length}…`;
         const triggerIndex = i === files.length - 1 ? "1" : "0";
         const mtime = f.lastModified ? Math.floor(f.lastModified / 1000) : "";
         const qs = new URLSearchParams({ name: f.name, index: triggerIndex });
@@ -1271,7 +1271,7 @@
           });
         } catch (_err) {
           failed++;
-          showToast(`上传 ${f.name} 失败：网络连接中断。`, true);
+          showToast(`导入 ${f.name} 失败：网络连接中断。`, true);
           continue;
         }
         let data = null;
@@ -1283,7 +1283,7 @@
         if (!res.ok) {
           failed++;
           const msg = (data && data.error && data.error.message) || `HTTP ${res.status}`;
-          showToast(`上传 ${f.name} 失败：${msg}`, true);
+          showToast(`导入 ${f.name} 失败：${msg}`, true);
           continue;
         }
         if (data && data.duplicate) duplicates++;
@@ -1292,7 +1292,7 @@
       }
       if (uploaded || duplicates) {
         const parts = [];
-        if (uploaded) parts.push(`已上传 ${uploaded} 个文件`);
+        if (uploaded) parts.push(`已保存到电脑 ${uploaded} 个文件`);
         if (duplicates) parts.push(`跳过 ${duplicates} 个重复文件`);
         if (failed) parts.push(`${failed} 个失败`);
         if (lastJob) parts.push("正在后台增量索引…");
@@ -1871,7 +1871,52 @@
     $id("placesLocated").addEventListener("change", (ev) => {
       $id("placesExport").href = `/api/places/export.xlsx?located=${ev.target.checked ? 1 : 0}`;
     });
-    $id("placesExport").addEventListener("click", () => showToast("正在生成 Excel，照片很多时需要稍等。"));
+    $id("placesExport").addEventListener("click", (ev) => exportFile(ev, "places"));
+    $id("diagnosticsLink").addEventListener("click", (ev) => exportFile(ev, "diagnostics"));
+    $id("savedCloseBtn").addEventListener("click", () => $id("savedDialog").close());
+    $id("savedOpenBtn").addEventListener("click", async () => {
+      try {
+        await postJson("/api/export/reveal", {});
+      } catch (err) {
+        $id("savedText").textContent = err.message;
+      }
+    });
+  }
+
+  // ---------------------------------------------------------------- saving exports
+  // The app window saves through its own dialog, so "open folder" opens the folder that was chosen.
+  // A normal browser downloads the link as usual.
+  const IN_APP_WINDOW = new URLSearchParams(location.search).get("app") === "window";
+
+  function showSaved(title, text, canOpen) {
+    $id("savedTitle").textContent = title;
+    $id("savedText").textContent = text;
+    $id("savedOpenBtn").hidden = !canOpen;
+    if (!$id("savedDialog").open) $id("savedDialog").showModal();
+  }
+
+  async function exportFile(ev, what) {
+    const link = ev.currentTarget;
+    if (!IN_APP_WINDOW) {
+      if (what === "places") showToast("正在生成 Excel，照片很多时需要稍等。");
+      return;
+    }
+    ev.preventDefault();
+    if (link.dataset.busy) return;
+    const label = link.textContent;
+    link.dataset.busy = "1";
+    link.setAttribute("aria-disabled", "true");
+    link.textContent = "正在导出…";
+    try {
+      const result = await postJson("/api/export/save", { what, located: $id("placesLocated").checked });
+      if (result.saved) showSaved("已导出", `已保存到：${result.path}`, true);
+    } catch (err) {
+      showSaved("没有导出", err.message, false);
+    } finally {
+      delete link.dataset.busy;
+      link.removeAttribute("aria-disabled");
+      link.textContent = label;
+    }
   }
 
   // ---------------------------------------------------------------- hidden screenshots / documents
@@ -2047,11 +2092,21 @@
     $id("uploadBtn").addEventListener("click", () => {
       if (!state.stats || !Array.isArray(state.stats.folders) || !state.stats.folders.length) {
         openIndexDialog();
-        showToast("请先添加并索引一个相册文件夹，上传的媒体将保存在该目录下。");
+        showToast("请先添加并索引一个相册文件夹，导入的文件会保存在里面。");
         return;
       }
-      $id("uploadInput").click();
+      if (state.remote) {                    // on the phone: straight to its photos
+        $id("uploadInput").click();
+        return;
+      }
+      const root = String(state.stats.folders[0]).replace(/[\\/]+$/, "");
+      $id("importFolder").textContent = root + (root.includes("\\") ? "\\" : "/") + "手机上传";
+      $id("importDialog").showModal();
     });
+    $id("closeImportBtn").addEventListener("click", () => $id("importDialog").close());
+    $id("importDialog").addEventListener("click", (ev) => { if (ev.target === ev.currentTarget) ev.currentTarget.close(); });
+    $id("importOpenIndexBtn").addEventListener("click", () => { $id("importDialog").close(); openIndexDialog(); });
+    $id("importPickBtn").addEventListener("click", () => { $id("importDialog").close(); $id("uploadInput").click(); });
     $id("uploadInput").addEventListener("change", (ev) => {
       uploadFiles(ev.target.files);
     });

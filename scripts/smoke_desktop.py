@@ -19,10 +19,10 @@ PORT = 18766
 BASE = f"http://127.0.0.1:{PORT}"
 
 
-def request(path: str, body: dict | None = None) -> dict:
+def request(path: str, body: dict | None = None, timeout: float = 10) -> dict:
     data = None if body is None else json.dumps(body).encode()
     req = urllib.request.Request(BASE + path, data, {"Content-Type": "application/json"} if data else {})
-    with urllib.request.urlopen(req, timeout=10) as resp:
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
         return json.loads(resp.read())
 
 
@@ -39,6 +39,70 @@ def wait(what: str, check, proc, seconds: int = 90):
             pass
         time.sleep(0.5)
     raise TimeoutError(what)
+
+
+def check_export(home: Path) -> None:
+    """Save through the native dialog into another folder, then open that folder."""
+    import ctypes
+    import threading
+    from ctypes import wintypes
+
+    user32 = ctypes.WinDLL("user32")
+    user32.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, ctypes.c_wchar_p]
+    user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    proto = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+    def children(parent):
+        found = []
+        callback = proto(lambda h, _: found.append(h) or True)
+        (user32.EnumChildWindows(parent, callback, 0) if parent else user32.EnumWindows(callback, 0))
+        return found
+
+    def class_name(h):
+        buf = ctypes.create_unicode_buffer(64)
+        user32.GetClassNameW(h, buf, 64)
+        return buf.value
+
+    folder = home / "导出 位置"
+    folder.mkdir()
+    target = folder / "我的 表格.xlsx"
+    result = {}
+
+    def call():
+        try:
+            result["value"] = request("/api/export/save", {"what": "places", "located": False}, timeout=60)
+        except Exception as exc:  # noqa: BLE001
+            result["error"] = getattr(exc, "read", lambda: repr(exc))()
+
+    thread = threading.Thread(target=call, daemon=True)
+    thread.start()
+    deadline = time.time() + 40
+    done = False
+    while thread.is_alive() and time.time() < deadline:
+        time.sleep(1)
+        for dialog in children(None):
+            if done or class_name(dialog) != "#32770" or not user32.IsWindowVisible(dialog):
+                continue
+            edits = [h for h in children(dialog) if class_name(h) == "Edit"]
+            if edits:
+                user32.SendMessageW(edits[0], 0x000C, 0, str(target))       # WM_SETTEXT
+                time.sleep(0.5)
+                user32.PostMessageW(dialog, 0x0111, 1, 0)                   # Save
+                done = True
+    thread.join(5)
+    print("export:", result)
+    assert result.get("value", {}).get("saved") and target.stat().st_size > 1000, result
+    assert os.path.samefile(result["value"]["folder"], folder), result
+    request("/api/export/reveal", {})
+    script = ("[Console]::OutputEncoding=[Text.Encoding]::UTF8;"
+              "(New-Object -ComObject Shell.Application).Windows() | % { $_.Document.Folder.Self.Path }")
+    for _ in range(20):
+        time.sleep(1)
+        opened = subprocess.run(["powershell", "-NoProfile", "-Command", script], capture_output=True).stdout
+        if folder.name in opened.decode("utf-8", errors="replace"):
+            print("explorer opened:", opened.decode("utf-8").split())
+            return
+    raise AssertionError(f"Explorer did not open {folder}: {opened!r}")
 
 
 def main() -> int:
@@ -69,6 +133,7 @@ def main() -> int:
 
                 time.sleep(2)
                 ImageGrab.grab().save(os.environ["SMOKE_SCREENSHOT"])
+            check_export(Path(home))
             with urllib.request.urlopen(BASE + "/api/diagnostics.txt", timeout=30) as resp:
                 report = resp.read().decode("utf-8-sig")
             print("=== diagnostics ===\n" + report)
