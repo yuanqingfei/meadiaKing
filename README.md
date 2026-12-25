@@ -1,9 +1,17 @@
-# MediaKing · 本地私有的照片/视频 AI 搜索与回忆整理
+# MediaKing：说一句话，找到那张照片
 
-一句话找到 “三年前在杭州吃火锅的照片”，并自动把相册整理成 **事件 → 旅行 → 年度故事 → 年度回忆视频**。
-**全部在本机运行**：不上传任何照片、不调用任何云端 API，内置模型与离线地名库后即可断网使用。
+MediaKing 是一个 Windows 软件。照片和视频放在自己电脑里，用平常说话的方式就能搜，例如「三年前在杭州吃火锅的照片」。
+**全部在本机运行**：不用整理，不用打标签，不上传任何照片，装好后断网也能用。
 
-**[下载 Windows v0.8 安装包](https://github.com/yuanqingfei/meadiaKing/releases/latest)** · **[完整使用说明](docs/USER_GUIDE.md)** · **[大库性能验收](docs/LARGE_LIBRARY.md)** · **[路线图](docs/ROADMAP.md)**
+[![搜索「春天在杭州拍的花」的结果](docs/site/search.jpg)](https://yuanqingfei.github.io/meadiaKing/)
+
+**[下载 Windows 安装包](https://github.com/yuanqingfei/meadiaKing/releases/latest)** · **[看介绍和演示](https://yuanqingfei.github.io/meadiaKing/)** · **[完整使用说明](docs/USER_GUIDE.md)** · **[大库性能验收](docs/LARGE_LIBRARY.md)** · **[路线图](docs/ROADMAP.md)**
+
+| 按地区查看，导出 Excel | 手机上搜索 |
+| --- | --- |
+| <img src="docs/site/places.jpg" width="560" alt="地点窗口，按地区列出照片数量"> | <img src="docs/site/phone.jpg" width="210" alt="手机上搜索「冬天在哈尔滨」的结果"> |
+
+<sub>截图中的照片为演示素材，时间和地点是为演示设定的。作者和授权（CC BY-SA）见[介绍页](https://yuanqingfei.github.io/meadiaKing/)页脚。</sub>
 
 ## 核心特性
 

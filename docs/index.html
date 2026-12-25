@@ -1,0 +1,303 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MediaKing：说一句话，找到那张照片</title>
+<meta name="description" content="Windows 上的本地照片、视频搜索软件。用平常说话的方式找照片，全部在自己电脑上运行，不上传。">
+<meta property="og:title" content="MediaKing：说一句话，找到那张照片">
+<meta property="og:description" content="用平常说话的方式搜索自己电脑里的照片和视频，不上传。">
+<meta property="og:image" content="https://yuanqingfei.github.io/meadiaKing/site/search.jpg">
+<meta property="og:type" content="website">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23f5a93b'/%3E%3Cpath d='M8 23V9h3l5 7 5-7h3v14h-3.4v-8.4L16 20l-4.6-5.4V23z' fill='%231a1408'/%3E%3C/svg%3E">
+<style>
+@font-face { font-family: "Say"; src: url("site/say.woff2") format("woff2"); font-display: swap; }
+:root {
+  --table: #e9eff2;      /* light table */
+  --sheet: #10161a;      /* contact sheet */
+  --ink: #15242d;
+  --soft: #4a5d68;
+  --line: #c3d0d7;
+  --wax: #d3222a;        /* the editor's red wax pencil */
+  --link: #0b5a86;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body { margin: 0; background: var(--table); color: var(--ink);
+  font: 17px/1.8 "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif; }
+a { color: var(--link); text-underline-offset: 3px; }
+:focus-visible { outline: 3px solid var(--link); outline-offset: 3px; }
+.wrap { width: min(1180px, 100% - 48px); margin-inline: auto; }
+.top { display: flex; align-items: baseline; gap: 28px; padding: 22px 0; }
+.top strong { font-size: 20px; margin-right: auto; }
+.top a { color: var(--ink); text-decoration: none; font-size: 15px; }
+.top a:hover { text-decoration: underline; }
+
+h1 { font-size: clamp(34px, 4.3vw, 54px); line-height: 1.25; font-weight: 800; margin: 0 0 18px; letter-spacing: 0; }
+h2 { font-size: clamp(26px, 2.7vw, 34px); line-height: 1.35; font-weight: 800; margin: 0 0 14px; }
+h3 { font-size: 18px; margin: 0 0 2px; }
+p { margin: 0 0 1em; }
+h1, h2, h3, p { text-wrap: pretty; }
+.soft { color: var(--soft); }
+
+.hero { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 56px; align-items: center; padding: 26px 0 84px; }
+.get { display: inline-block; background: var(--ink); color: #fff; text-decoration: none; font-weight: 700; padding: 12px 26px; border-radius: 4px; }
+.get:hover { background: #274252; }
+.get + small { display: block; margin-top: 10px; color: var(--soft); font-size: 14px; }
+
+.sheet-side { min-width: 0; }
+.sheet { list-style: none; margin: 0; padding: 14px; background: var(--sheet); display: grid; grid-template-columns: repeat(7, 1fr); gap: 7px; }
+.sheet li { position: relative; aspect-ratio: 3 / 2; }
+.sheet img { display: block; width: 100%; height: 100%; object-fit: cover; transition: opacity .35s; }
+.sheet.on li:not(.hit) img { opacity: .2; }
+.sheet li.hit { z-index: 1; }
+.sheet svg { position: absolute; inset: -13% -9%; width: 118%; height: 126%; overflow: visible; pointer-events: none; }
+.sheet path { fill: none; stroke: var(--wax); stroke-width: 5; stroke-linecap: round; stroke-dasharray: 100; animation: draw .5s ease-out both; }
+@keyframes draw { from { stroke-dashoffset: 100; } to { stroke-dashoffset: 0; } }
+
+.says { display: flex; flex-wrap: wrap; gap: 4px 22px; margin: 0 0 12px; }
+.say { font: 23px/1.5 "Say", "KaiTi", "Kaiti SC", serif; color: var(--ink); background: none; border: 0; border-bottom: 3px solid transparent; padding: 3px 0; cursor: pointer; min-height: 44px; }
+.say:hover { border-color: var(--line); }
+.say[aria-pressed="true"] { border-color: var(--wax); }
+.try { margin: 0 0 4px; font-size: 15px; color: var(--soft); }
+.found { min-height: 1.8em; margin: 12px 0 0; font-size: 15px; color: var(--soft); }
+
+.part { border-top: 1px solid var(--line); padding: 72px 0; }
+.shot { display: block; width: 100%; height: auto; background: var(--sheet); border-radius: 6px; }
+.part > .wrap > .shot { margin-top: 30px; }
+.lead { max-width: 38em; }
+.duo { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 3fr); gap: 56px; align-items: start; }
+.duo figure { margin: 0; }
+.duo figcaption { margin-bottom: 20px; }
+.duo .phone { max-width: 290px; border-radius: 22px; }
+.keep { background: var(--ink); color: #fff; border: 0; }
+.keep .cols { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 56px; }
+.keep ul { margin: 0; padding: 0; list-style: none; }
+.keep li { padding: 14px 0; border-bottom: 1px solid #3c5260; }
+.keep li:first-child { padding-top: 4px; }
+.keep li:last-child { border: 0; }
+.more { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 26px 56px; margin: 30px 0 0; }
+.more dt { font-weight: 700; }
+.more dd { margin: 0; color: var(--soft); }
+.steps { padding-left: 1.4em; margin: 0 0 28px; max-width: 42em; }
+.steps li { padding: 6px 0 6px 6px; }
+.steps li::marker { font-weight: 800; }
+details { border-bottom: 1px solid var(--line); max-width: 46em; }
+summary { cursor: pointer; font-weight: 700; padding: 14px 0; }
+details p { color: var(--soft); }
+footer { border-top: 1px solid var(--line); padding: 34px 0 60px; font-size: 14px; color: var(--soft); }
+footer details { max-width: none; border: 0; }
+footer summary { font-weight: 400; padding: 4px 0; }
+
+@media (max-width: 900px) {
+  body { font-size: 16px; }
+  .hero, .duo, .keep .cols { grid-template-columns: minmax(0, 1fr); gap: 34px; }
+  .hero { padding: 8px 0 56px; }
+  .part { padding: 52px 0; }
+}
+@media (max-width: 560px) {
+  .wrap { width: calc(100% - 36px); }
+  .top { gap: 18px; }
+  .sheet { padding: 8px; gap: 4px; }
+  .say { font-size: 21px; }
+  .more { grid-template-columns: minmax(0, 1fr); }
+  .sheet path { stroke-width: 7; }
+}
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  .sheet path { animation: none; }
+  .sheet img { transition: none; }
+}
+</style>
+</head>
+<body>
+<header class="wrap top">
+  <strong>MediaKing</strong>
+  <a href="https://github.com/yuanqingfei/meadiaKing/blob/main/docs/USER_GUIDE.md">使用说明</a>
+  <a href="https://github.com/yuanqingfei/meadiaKing">GitHub</a>
+</header>
+
+<main>
+  <section class="wrap hero">
+    <div>
+      <h1>说一句话，<br>找到那张照片</h1>
+      <p>MediaKing 是一个 Windows 软件。照片和视频放在自己电脑里，用平常说话的方式就能搜。不用整理，不用打标签，也不上传。</p>
+      <p><a class="get" href="https://github.com/yuanqingfei/meadiaKing/releases/latest">下载 Windows 版</a>
+      <small>安装包约 500 MB，适用于 64 位 Windows，不需要管理员权限</small></p>
+    </div>
+    <div class="sheet-side">
+      <p class="try" id="try">点一句话试试，红圈里是 MediaKing 实际搜到的照片：</p>
+      <div class="says" role="group" aria-labelledby="try">
+          <button type="button" class="say" aria-pressed="false">睡觉的猫</button>
+          <button type="button" class="say" aria-pressed="false">2025年夏天三亚的海边</button>
+          <button type="button" class="say" aria-pressed="false">春天在杭州拍的花</button>
+          <button type="button" class="say" aria-pressed="false">咖啡</button>
+          <button type="button" class="say" aria-pressed="false">下雪的树林</button>
+      </div>
+      <ul class="sheet" id="sheet" aria-hidden="true">
+          <li data-id="098"><img src="site/photos/098.jpg" width="330" height="220" alt="" decoding="async"></li>
+          <li data-id="085"><img src="site/photos/085.jpg" width="330" height="220" alt="" decoding="async"></li>
+          <li data-id="018"><img src="site/photos/018.jpg" width="330" height="220" alt="" decoding="async"></li>
+          <li data-id="007"><img src="site/photos/007.jpg" width="330" height="220" alt="" decoding="async"></li>
+          <li data-id="105"><img src="site/photos/105.jpg" width="330" height="220" alt="" decoding="async"></li>
+          <li data-id="131"><img src="site/photos/131.jpg" width="330" height="220" alt="" decoding="async"></li>
+          <li data-id="046"><img src="site/photos/046.jpg" width="330" height="220" alt="" decoding="async"></li>
+          <li data-id="042"><img src="site/photos/042.jpg" width="330" height="220" alt="" decoding="async"></li>
+          <li data-id="083"><img src="site/photos/083.jpg" width="330" height="220" alt="" decoding="async"></li>
+          <li data-id="052"><img src="site/photos/052.jpg" width="330" height="220" alt="" decoding="async"></li>
+          <li data-id="064"><img src="site/photos/064.jpg" width="330" height="220" alt="" decoding="async"></li>
+          <li data-id="015"><img src="site/photos/015.jpg" width="330" height="220" alt="" decoding="async"></li>
+          <li data-id="121"><img src="site/photos/121.jpg" width="330" height="220" alt="" decoding="async"></li>
+          <li data-id="113"><img src="site/photos/113.jpg" width="330" height="220" alt="" decoding="async"></li>
+          <li data-id="009"><img src="site/photos/009.jpg" width="330" height="220" alt="" decoding="async"></li>
+          <li data-id="203"><img src="site/photos/203.jpg" width="330" height="220" alt="" decoding="async"></li>
+          <li data-id="093"><img src="site/photos/093.jpg" width="330" height="220" alt="" decoding="async"></li>
+          <li data-id="060"><img src="site/photos/060.jpg" width="330" height="220" alt="" decoding="async"></li>
+          <li data-id="035"><img src="site/photos/035.jpg" width="330" height="220" alt="" decoding="async"></li>
+          <li data-id="094"><img src="site/photos/094.jpg" width="330" height="220" alt="" decoding="async"></li>
+          <li data-id="047"><img src="site/photos/047.jpg" width="330" height="220" alt="" decoding="async"></li>
+          <li data-id="048"><img src="site/photos/048.jpg" width="330" height="220" alt="" decoding="async"></li>
+          <li data-id="055"><img src="site/photos/055.jpg" width="330" height="220" alt="" decoding="async"></li>
+          <li data-id="038"><img src="site/photos/038.jpg" width="330" height="220" alt="" decoding="async"></li>
+          <li data-id="034"><img src="site/photos/034.jpg" width="330" height="220" alt="" decoding="async"></li>
+          <li data-id="043"><img src="site/photos/043.jpg" width="330" height="220" alt="" decoding="async"></li>
+          <li data-id="104"><img src="site/photos/104.jpg" width="330" height="220" alt="" decoding="async"></li>
+          <li data-id="102"><img src="site/photos/102.jpg" width="330" height="220" alt="" decoding="async"></li>
+          <li data-id="014"><img src="site/photos/014.jpg" width="330" height="220" alt="" decoding="async"></li>
+          <li data-id="106"><img src="site/photos/106.jpg" width="330" height="220" alt="" decoding="async"></li>
+          <li data-id="058"><img src="site/photos/058.jpg" width="330" height="220" alt="" decoding="async"></li>
+          <li data-id="096"><img src="site/photos/096.jpg" width="330" height="220" alt="" decoding="async"></li>
+          <li data-id="114"><img src="site/photos/114.jpg" width="330" height="220" alt="" decoding="async"></li>
+          <li data-id="115"><img src="site/photos/115.jpg" width="330" height="220" alt="" decoding="async"></li>
+          <li data-id="109"><img src="site/photos/109.jpg" width="330" height="220" alt="" decoding="async"></li>
+          <li data-id="135"><img src="site/photos/135.jpg" width="330" height="220" alt="" decoding="async"></li>
+          <li data-id="095"><img src="site/photos/095.jpg" width="330" height="220" alt="" decoding="async"></li>
+          <li data-id="075"><img src="site/photos/075.jpg" width="330" height="220" alt="" decoding="async"></li>
+          <li data-id="010"><img src="site/photos/010.jpg" width="330" height="220" alt="" decoding="async"></li>
+          <li data-id="101"><img src="site/photos/101.jpg" width="330" height="220" alt="" decoding="async"></li>
+          <li data-id="126"><img src="site/photos/126.jpg" width="330" height="220" alt="" decoding="async"></li>
+          <li data-id="132"><img src="site/photos/132.jpg" width="330" height="220" alt="" decoding="async"></li>
+          <li data-id="081"><img src="site/photos/081.jpg" width="330" height="220" alt="" decoding="async"></li>
+          <li data-id="136"><img src="site/photos/136.jpg" width="330" height="220" alt="" decoding="async"></li>
+          <li data-id="039"><img src="site/photos/039.jpg" width="330" height="220" alt="" decoding="async"></li>
+          <li data-id="133"><img src="site/photos/133.jpg" width="330" height="220" alt="" decoding="async"></li>
+          <li data-id="092"><img src="site/photos/092.jpg" width="330" height="220" alt="" decoding="async"></li>
+          <li data-id="071"><img src="site/photos/071.jpg" width="330" height="220" alt="" decoding="async"></li>
+          <li data-id="057"><img src="site/photos/057.jpg" width="330" height="220" alt="" decoding="async"></li>
+      </ul>
+      <p class="found" id="found" role="status"></p>
+    </div>
+  </section>
+
+  <section class="part">
+    <div class="wrap">
+      <h2>时间、地点和画面，写在一句话里就行</h2>
+      <p class="lead soft">「春天在杭州拍的花」会被拆成季节、地点和内容三个条件，结果按相似度排序。「去年国庆」「上个月」这样的说法也听得懂，视频会指出最相关的那一刻。</p>
+      <img class="shot" src="site/search.jpg" width="1600" height="645" loading="lazy" alt="MediaKing 搜索「春天在杭州拍的花」，显示季节、地点、内容三个条件和搜到的照片">
+    </div>
+  </section>
+
+  <section class="part keep">
+    <div class="wrap cols">
+      <h2>照片一直留在<br>你自己的电脑里</h2>
+      <ul>
+        <li>识别、搜索和地址查询都在本机完成，装好后断网也能用。</li>
+        <li>只读取照片，不修改，也不移动。</li>
+        <li>人物识别默认关闭。开启后数据也只存在本机，可以一键清除。</li>
+        <li>手机访问默认关闭，要你自己开启。</li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="part">
+    <div class="wrap duo">
+      <figure>
+        <figcaption>
+          <h2>去过哪里，一目了然</h2>
+          <p class="soft">根据照片里的定位得出中文地址：中国可到乡镇和附近村庄，加拿大可到市镇和社区，其他国家显示最近的城镇。可以按地区、时间和文件夹统计，也能导出 Excel，包括经纬度和海拔。</p>
+        </figcaption>
+        <img class="shot" src="site/places.jpg" width="1400" height="1106" loading="lazy" alt="MediaKing 的地点窗口，按地区列出照片数量">
+      </figure>
+      <figure>
+        <figcaption>
+          <h2>手机上也能搜</h2>
+          <p class="soft">手机浏览器打开电脑上的 MediaKing，直接搜索；也可以把手机里的照片存到电脑。</p>
+        </figcaption>
+        <img class="shot phone" src="site/phone.jpg" width="780" height="1688" loading="lazy" alt="手机上搜索「冬天在哈尔滨」的结果">
+      </figure>
+    </div>
+  </section>
+
+  <section class="part">
+    <div class="wrap">
+      <h2>还能做这些</h2>
+      <dl class="more">
+        <div><dt>找人</dt><dd>自动把同一个人的照片归到一起，起好名字就能搜「妈妈在海边」。</dd></div>
+        <div><dt>找图片里的字</dt><dd>截图、票据和文档单独存放，可以按里面的文字查找。</dd></div>
+        <div><dt>相机原片</dt><dd>支持 CR3、CR2、NEF、ARW、RAF、DNG 等 RAW 格式，以及 HEIC、AVIF。</dd></div>
+        <div><dt>连拍折叠</dt><dd>几十张差不多的照片合并成一组，点开再看整组。</dd></div>
+        <div><dt>随时暂停</dt><dd>关机后再打开，从上次停下的地方接着处理，不用从头来。</dd></div>
+        <div><dt>在后台运行</dt><dd>关掉窗口也会继续整理，新照片按时自动加入。</dd></div>
+      </dl>
+    </div>
+  </section>
+
+  <section class="part" id="install">
+    <div class="wrap">
+      <h2>三步开始用</h2>
+      <ol class="steps">
+        <li>下载并运行安装包。</li>
+        <li>打开 MediaKing，在「相册与索引」里选照片所在的文件夹。</li>
+        <li>等它处理完，就可以搜了。</li>
+      </ol>
+      <p><a class="get" href="https://github.com/yuanqingfei/meadiaKing/releases/latest">下载 Windows 版</a></p>
+      <details><summary>安装时 Windows 提示「已保护你的电脑」怎么办？</summary><p>安装包还没有购买代码签名证书，所以会有这个提示。确认是从上面的 GitHub 页面下载的，再点「更多信息」→「仍要运行」。下载页附有 SHA-256 校验值，可以核对文件。</p></details>
+      <details><summary>第一次要等多久？</summary><p>要看照片数量和电脑速度，几万张可能要几个小时甚至更久，视频更慢。中途可以暂停或关机，下次接着处理。</p></details>
+      <details><summary>搜得准吗？</summary><p>画面内容按相似度排序，不保证每次都对，不太相关的会排在分隔线下面。加上时间或地点，通常更容易找到。</p></details>
+      <details><summary>有 Mac 版吗？</summary><p>目前只提供 Windows 安装包。</p></details>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <p>代码和发布记录都在 <a href="https://github.com/yuanqingfei/meadiaKing">GitHub</a>，遇到问题可以在 <a href="https://github.com/yuanqingfei/meadiaKing/issues">Issues</a> 告诉我们。</p>
+    <details>
+      <summary>演示照片的作者和授权</summary>
+      <p>页面上的照片为演示素材，拍摄时间和地点是为演示设定的，不代表真实情况。照片来自 Ubuntu Budgie 和 Ubuntu GNOME 的壁纸包，以 <a href="https://creativecommons.org/licenses/by-sa/3.0/">CC BY-SA 3.0</a> 授权（Jan Makovecki 的一张为 <a href="https://creativecommons.org/licenses/by-sa/4.0/">CC BY-SA 4.0</a>），经过缩小和裁剪；包含这些照片的截图以同样的方式授权。作者：Aabhas Lall（All With Wheels、Pink Bridge Light、Lonely Tree）；Aatlas（Trekking）；Adrian Pelletier（Starry Night）；Alex Klopcic（Wood Wooden）；Alexey Dulin（Water And Coffee）；Bakpaul（Spray Flower）；Bastian Greshake Tzovaras（Cat On Back）；Brodie Vissers（Espresso In Small Cup、People Walk On Bright Beach）；Bryant Stiven Salazar Aguirre（Darksky）；Daria Lisovtsova（Woman Pauses At Foot Of Waterfall）；Didier Baertschiger（Sea Sky Light）；Eberhard Grossgasteiger（Peaking Sun In Lake）；Gil Santos（Pink Bee Flower）；Gregor（Ladybug、In The Woods）；Jacob（Daisies）；Jacob Vlijm（Beachrock）；Jakub Kapusnak（Coconut On The Beach）；James Pond（Bench At The American Museum Of Natural History）；Jan Makovecki（Snowy Pines Above Planica）；Jared Erondu（Standing By Waterfall）；Joanna M（Bicycle Bell）；Marxpresso（Blue Sea And Clouds）；Matt Hoffman（Coffee Latte）；Mattias Andersson（Warrior Door Handle）；Mikesh Kaos（Coffee On Bench）；Monika Murren（Blossom、Forest Road）；Pasquale Vitiello（Sea Coast）；Pitchanok（Trakking）；Radu Galan（Stray Dog、Cycles At Sunset、Wintermas Lights）；Rudy Van Der Veen（Cute Puppy）；Ryan Mcgilchrist（Rough Water）；Sigi Sagi（Ocean、Lighthouse、Road、Mountain）；Sigisagi（Stones In Lake And Blue Mountains、Beach、Coffee）；Sudhir Reddy（Common Kingfisher）；Thomas Jarrand（Quignone The Cat）；William Beckwith（Boat On The Beach、Mountain Lake）。</p>
+      <p>手写风格的字体为<a href="https://github.com/lxgw/LxgwWenKai">霞鹜文楷</a>（<a href="site/OFL.txt">SIL OFL 1.1</a>）。地址数据：© OpenStreetMap contributors、Overture Maps Foundation（ODbL），GeoNames（CC BY 4.0）。</p>
+    </details>
+  </div>
+</footer>
+
+<script>
+const DATA = [{"q": "睡觉的猫", "hits": ["075", "038"], "read": ["内容: 睡觉 猫"]}, {"q": "2025年夏天三亚的海边", "hits": ["114", "135", "095", "115", "109", "096"], "read": ["年份: 2025", "季节: 夏天", "地点: 三亚", "内容: 海边"]}, {"q": "春天在杭州拍的花", "hits": ["085", "098", "018", "104", "102", "106"], "read": ["季节: 春天", "地点: 杭州", "内容: 花"]}, {"q": "咖啡", "hits": ["034", "126", "043", "113", "096"], "read": ["内容: 咖啡"]}, {"q": "下雪的树林", "hits": ["203"], "read": ["内容: 下雪 树林"]}];
+const sheet = document.getElementById("sheet");
+const found = document.getElementById("found");
+const buttons = [...document.querySelectorAll(".say")];
+const frames = new Map([...sheet.children].map((li) => [li.dataset.id, li]));
+// Four hand-drawn loops, so neighbouring marks do not look stamped.
+const LOOPS = [
+  "M20 26C44 2 92 3 110 24C128 48 108 88 66 92C24 95 2 70 9 44C15 22 42 7 78 9",
+  "M96 12C60 -2 14 10 8 42C3 74 38 96 74 91C110 86 122 58 112 34C102 12 70 4 40 12",
+  "M12 60C2 30 34 5 68 6C104 7 122 34 113 60C104 88 60 98 30 86C10 78 6 58 16 38",
+  "M104 70C84 97 30 98 11 70C-2 46 18 12 54 7C92 2 120 22 116 50C114 66 104 78 88 86",
+];
+function show(i) {
+  const { q, hits, read } = DATA[i];
+  buttons.forEach((b, n) => b.setAttribute("aria-pressed", String(n === i)));
+  sheet.classList.add("on");
+  frames.forEach((li) => { li.classList.remove("hit"); li.querySelector("svg")?.remove(); });
+  hits.forEach((id, n) => {
+    const li = frames.get(id);
+    li.classList.add("hit");
+    li.insertAdjacentHTML("beforeend",
+      `<svg viewBox="0 0 122 98" preserveAspectRatio="none"><path pathLength="100" d="${LOOPS[(n + i) % 4]}" style="animation-delay:${n * 90}ms"/></svg>`);
+  });
+  found.textContent = `「${q}」：49 张演示照片里搜到 ${hits.length} 张。${read.map((r) => r.replace(": ", "是").replace(" ", "、")).join("，")}。`;
+}
+buttons.forEach((b, i) => b.addEventListener("click", () => show(i)));
+show(0);
+</script>
+</body>
+</html>
