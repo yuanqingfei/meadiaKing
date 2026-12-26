@@ -1,5 +1,5 @@
 #ifndef MyAppVersion
-  #define MyAppVersion "0.85"
+  #define MyAppVersion "1.0"
 #endif
 #ifndef MyStageDir
   #define MyStageDir "..\..\dist\MediaKing-win-x64"

@@ -29,7 +29,7 @@ MediaKing 是一个 Windows 软件。照片和视频放在自己电脑里，用�
 
 ### 方式一：Windows 安装包（推荐普通用户）
 
-1. 前往 [Releases](https://github.com/yuanqingfei/meadiaKing/releases/latest) 下载 **`MediaKing-0.85-win-x64-setup.exe`**（无需管理员权限、无需安装 Python 或联网下载模型）。
+1. 前往 [Releases](https://github.com/yuanqingfei/meadiaKing/releases/latest) 下载 **`MediaKing-1.0-win-x64-setup.exe`**（无需管理员权限、无需安装 Python 或联网下载模型）。
    - 已内置无损 FP16 权重 / FP32 推理的 Chinese-CLIP ONNX 模型（与原 PyTorch FP32 余弦相似度 `0.9999997+`）、离线地名库与 FFmpeg。
 2. 安装后双击 **MediaKing**（首次未签名提示 SmartScreen 时选「更多信息 → 仍要运行」），会打开独立应用窗口。
 3. 在右上角 **「相册与索引」** 中填写本机照片目录，开始建立索引。
@@ -63,9 +63,9 @@ mediaking backup "library-backup.db"                        # 完整性校验快
 
 > 没有现成素材？可运行 `pip install piexif && python scripts/make_demo_library.py demo_library` 生成演示相册。
 
-### Windows 索引加速（试用分支）
+### Windows 索引加速（v1.0）
 
-新构建的 Windows x64 试用包默认启用 DirectML。已发布的旧安装包不含此改动。打开「相册与索引」可查看当前计算设备、关闭或重新开启显卡，修改从下一批生效。开关按索引库保存。首次检测和每 32 批抽一张与 CPU 对比。显卡初始化或运行失败、向量异常或抽样余弦相似度低于 0.9999 时，当前批用 CPU 重算，本轮后续使用 CPU。原有 ONNX 同模型同精度索引可继续增量更新。更换模型或量化精度仍需单独建库。
+Windows x64 安装包默认启用 DirectML。打开「相册与索引」可查看当前计算设备、关闭或重新开启显卡，修改从下一批生效。开关按索引库保存。首次检测和每 32 批抽一张与 CPU 对比。显卡初始化或运行失败、向量异常或抽样余弦相似度低于 0.9999 时，当前批用 CPU 重算，本轮后续使用 CPU。原有 ONNX 同模型同精度索引可继续增量更新。更换模型或量化精度仍需单独建库。
 
 - 仅照片与视频帧的图像向量使用 DirectML。文本搜索、人物识别和 OCR 沿用原路径。显卡首次启动可能较慢。
 - 边推理边预读下一批照片或下一个视频。长视频按时间段选取关键帧，时间戳或覆盖不足时退回原来的定时抽帧。
