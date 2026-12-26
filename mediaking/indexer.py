@@ -15,6 +15,7 @@ from pathlib import Path
 import numpy as np
 
 from . import config
+from .acceleration import IndexDevice
 from .db import DB
 from .embed import get_embedder
 from .geo import Gazetteer
@@ -176,10 +177,10 @@ def _prefetch(batches, prepare, wanted, checkpoint):
             yield pending[0], pending[1].result()
 
 
-def _embed_frames(emb, images):
+def _embed_frames(emb, images, device=None):
     """Retry smaller batches, keeping frame order and the whole video atomic."""
     try:
-        result = emb.images(images)
+        result = device.images(emb, images) if device else emb.images(images)
         if len(result) != len(images):
             raise ValueError("Video frame result length mismatch")
         return result
@@ -187,7 +188,7 @@ def _embed_frames(emb, images):
         if len(images) <= 1:
             raise
     mid = len(images) // 2
-    return np.concatenate((_embed_frames(emb, images[:mid]), _embed_frames(emb, images[mid:])))
+    return np.concatenate((_embed_frames(emb, images[:mid], device), _embed_frames(emb, images[mid:], device)))
 
 
 def _backfill_screen(db: DB, detector: ScreenDetector, checkpoint=lambda: None) -> int:
@@ -326,7 +327,7 @@ def index_folder(root: Path, db: DB, model_name: str = config.MODEL_NAME, batch_
                  *, allow_large_prune: bool = False, defer_ocr: bool = False,
                  min_file_age: float = 0.0,
                  checkpoint: Callable[[], None] = lambda: None,
-                 scanned: Callable[[], None] = lambda: None) -> dict:
+                 device=None, scanned: Callable[[], None] = lambda: None) -> dict:
     """Index a folder incrementally: list its files, then process what is new or changed.
 
     The list of files to process is stored before the work starts, so an interrupted run can go on
@@ -483,13 +484,13 @@ def index_folder(root: Path, db: DB, model_name: str = config.MODEL_NAME, batch_
     db.save_todo(real_base, todo)
     scanned()
     emit({"stage": "scan", "scanned": stats["scanned"], "pending": len(todo), "removed": stats["removed"]})
-    return _process(root, db, todo, stats, model_name=model_name, batch_size=batch_size, emit=emit,
+    return _process(root, db, todo, stats, device=device, model_name=model_name, batch_size=batch_size, emit=emit,
                     checkpoint=checkpoint, defer_ocr=defer_ocr, gaz=gaz)
 
 
 def finish_todo(root: Path, db: DB, model_name: str = config.MODEL_NAME, batch_size: int = 32,
                 progress: Callable[[dict], None] | None = None, *, min_file_age: float = 0.0,
-                checkpoint: Callable[[], None] = lambda: None) -> dict | None:
+                checkpoint: Callable[[], None] = lambda: None, device=None) -> dict | None:
     """Process what an interrupted run left over, without listing the folder. ``None``: nothing left.
 
     The list may be old, so every file is looked at again first: one that is gone, already done or
@@ -519,7 +520,7 @@ def finish_todo(root: Path, db: DB, model_name: str = config.MODEL_NAME, batch_s
 
     emit({"stage": "leftover", "pending": len(todo)})
     stats = {**_NO_WORK, "new_or_changed": len(todo)}
-    return _process(root, db, todo, stats, model_name=model_name, batch_size=batch_size, emit=emit,
+    return _process(root, db, todo, stats, device=device, model_name=model_name, batch_size=batch_size, emit=emit,
                     checkpoint=checkpoint, defer_ocr=True, gaz=Gazetteer(config.DATA_DIR), wanted=wanted)
 
 
@@ -531,8 +532,9 @@ def _require_root(root: Path) -> None:
 
 def _process(root: Path, db: DB, todo: list[tuple[Path, str]], stats: dict, *, model_name: str, batch_size: int,
              emit: Callable[[dict], None], checkpoint: Callable[[], None], defer_ocr: bool, gaz: Gazetteer,
-             wanted: Callable[[Path], bool] = lambda path: True) -> dict:
+             device=None, wanted: Callable[[Path], bool] = lambda path: True) -> dict:
     real_root = str(root.resolve())
+    device = device or IndexDevice(db.get_kv("index_gpu") != "off")
     # Audio never receives a screen score. Only stored visual vectors can be rescored.
     unscored = db.conn.execute(
         "SELECT 1 FROM media m JOIN vectors v ON v.media_id=m.id "
@@ -582,7 +584,7 @@ def _process(root: Path, db: DB, todo: list[tuple[Path, str]], stats: dict, *, m
         checkpoint()
         # Keep each record paired with its image even when metadata extraction fails.
         try:
-            vecs = emb.images([im for _, im in items])
+            vecs = device.images(emb, [im for _, im in items])
             scores, blocked = detector.evaluate(vecs)
             if not len(items) == len(vecs) == len(scores) == len(blocked):
                 raise ValueError("Image batch result length mismatch")
@@ -647,7 +649,7 @@ def _process(root: Path, db: DB, todo: list[tuple[Path, str]], stats: dict, *, m
             meta, frames = pair
             if not frames:
                 raise RuntimeError("no frames decoded")
-            vecs = _embed_frames(emb, [im for _, im in frames])
+            vecs = _embed_frames(emb, [im for _, im in frames], device)
             rec = _record(p, "video", meta, gaz)
             mean_vec = np.mean(vecs, axis=0)
             mean_vec = mean_vec / max(float(np.linalg.norm(mean_vec)), 1e-8)
