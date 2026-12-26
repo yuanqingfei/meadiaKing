@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import os
+import re
 import stat
 import subprocess
 import sys
 import tempfile
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -121,6 +123,57 @@ def extract_frames(path: Path, duration: float | None, *, width: int = 448,
         for i, f in enumerate(files):
             frames.append((i * interval, load_image(f, max(512, width))))
     return frames
+
+
+def _index_frames(path, duration):
+    """Use real keyframe timestamps only when they cover the whole clip."""
+    ffmpeg = find_ffmpeg()
+    if not ffmpeg or not duration or duration < 2 * config.VIDEO_MIN_INTERVAL:
+        return extract_frames(path, duration)
+    limit = config.VIDEO_MAX_FRAMES
+    step = max(config.VIDEO_MIN_INTERVAL, duration / limit)
+    with tempfile.TemporaryDirectory() as td:
+        # Select the first keyframe in each time bucket. Do not duplicate frames.
+        vf = (f"select='isnan(prev_selected_t)+gt(floor(t/{step}),floor(prev_selected_t/{step}))',"
+              f"{jpeg_frame_filter(448)},showinfo")
+        cmd = [ffmpeg, "-hide_banner", "-nostats", "-skip_frame", "nokey", "-i", str(path),
+               "-vf", vf, "-fps_mode", "passthrough", "-frames:v", str(limit), f"{td}/k_%04d.jpg"]
+        try:
+            result = subprocess.run(cmd, check=True, timeout=120, stdin=subprocess.DEVNULL,
+                                    stderr=subprocess.PIPE, **HIDDEN)
+            stamps = [float(t) for t in re.findall(rb"Parsed_showinfo[^\n]*?pts_time:\s*([^\s]+)", result.stderr)]
+            files = sorted(Path(td).glob("k_*.jpg"))
+            if (len(files) == len(stamps) >= 2 and 0 <= stamps[0] <= step
+                    and 0 <= duration - stamps[-1] <= 1.5 * step
+                    and all(0 < b - a <= 1.5 * step for a, b in zip(stamps, stamps[1:]))):
+                return [(t, load_image(f, 512)) for t, f in zip(stamps, files)]
+        except (subprocess.CalledProcessError, OSError, ValueError):
+            pass
+    return extract_frames(path, duration)
+
+
+def _prefetch(batches, prepare, wanted, checkpoint):
+    """One decode ahead. Only the caller checks SQLite and records completion."""
+    def read(paths):
+        ready = []
+        for path in paths:
+            try:
+                ready.append((path, prepare(path), None))
+            except Exception as exc:
+                ready.append((path, None, exc))
+        return ready
+
+    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="media-read") as pool:
+        pending = None
+        for batch in batches:
+            checkpoint()
+            paths = [p for p in batch if wanted(p)]
+            previous = pending
+            pending = (batch, pool.submit(read, paths))
+            if previous:
+                yield previous[0], previous[1].result()
+        if pending:
+            yield pending[0], pending[1].result()
 
 
 def _embed_frames(emb, images):
@@ -554,38 +607,44 @@ def _process(root: Path, db: DB, todo: list[tuple[Path, str]], stats: dict, *, m
         store_photos(items[:mid])
         store_photos(items[mid:])
 
-    for i in range(0, len(photos), batch_size):
-        batch = photos[i:i + batch_size]
+    def prepare_photo(p):
+        return _record(p, "photo", read_image_meta(p), gaz), load_image(p)
+
+    batches = (photos[i:i + batch_size] for i in range(0, len(photos), batch_size))
+    for i, (batch, ready) in enumerate(_prefetch(batches, prepare_photo, wanted, checkpoint)):
+        checkpoint()
         items = []
-        for p in batch:
-            checkpoint()
-            if not wanted(p):
-                continue
-            try:
-                rec = _record(p, "photo", read_image_meta(p), gaz)
-                items.append((rec, load_image(p)))
-            except Exception as exc:
-                skip(p, exc)
+        for p, pair, error in ready:
+            if error:
+                skip(p, error)
+            else:
+                items.append(pair)
         if items:
             store_photos(items)
         db.todo_done(real_root, batch)
-        done = min(i + batch_size, len(photos))
+        done = min((i + 1) * batch_size, len(photos))
         print(f"  photos {done}/{len(photos)}  ({time.time() - t0:.0f}s)", flush=True)
         emit({"stage": "photos", "done": done, "total": len(photos)})
 
-    for j, p in enumerate(videos, 1):
+    def prepare_video(p):
+        meta = read_video_meta(p)
+        return meta, _index_frames(p, meta.duration)
+
+    if videos and not ffmpeg_ok:
+        stats["skipped"] += len(videos)
+        db.todo_done(real_root, videos)
+        videos = []
+    clips = _prefetch(([p] for p in videos), prepare_video, wanted, checkpoint)
+    for j, ([p], ready) in enumerate(clips, 1):
         checkpoint()
-        if not ffmpeg_ok:
-            print("  ! 未找到 ffmpeg，跳过视频（照片不受影响；安装 ffmpeg 后再次索引即可补上）")
-            stats["skipped"] += len(videos)
-            db.todo_done(real_root, videos)
-            break
-        if not wanted(p):
+        if not ready:
             db.todo_done(real_root, [p])
             continue
         try:
-            meta = read_video_meta(p)
-            frames = extract_frames(p, meta.duration)
+            _, pair, error = ready[0]
+            if error:
+                raise error
+            meta, frames = pair
             if not frames:
                 raise RuntimeError("no frames decoded")
             vecs = _embed_frames(emb, [im for _, im in frames])
