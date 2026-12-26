@@ -13,6 +13,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import config
+from .acceleration import IndexDevice
 from .db import DB
 from .indexer import finish_todo, index_folder
 from .metadata import video_capabilities
@@ -36,6 +37,7 @@ class MediaEngine:
     def __init__(self, db_path: str | Path | None = None):
         self.db_path = Path(db_path if db_path is not None else config.DEFAULT_DB).expanduser()
         self._lib_lock = threading.RLock()
+        self.index_device = IndexDevice()
         self._index_lock = threading.Lock()
         self._library: Library | None = None
         self.people = PeopleStore(self.db_path)
@@ -300,7 +302,8 @@ class MediaEngine:
                             emit({"folder": _root, "leftover": True, **event})
 
                         stats = finish_todo(root, db, model_name=self._index_model(db, model_name), batch_size=batch_size,
-                                            progress=on_leftover, checkpoint=checkpoint, min_file_age=min_file_age)
+                                            progress=on_leftover, checkpoint=checkpoint, min_file_age=min_file_age,
+                                            device=self.index_device)
                     finally:
                         db.conn.close()
                     if stats is not None:
@@ -320,7 +323,7 @@ class MediaEngine:
 
                         emit({"stage": "folder", "folder": str(root)})
                         stats = index_folder(root, db, model_name=model, batch_size=batch_size,
-                                             progress=on_event, checkpoint=checkpoint,
+                                             progress=on_event, checkpoint=checkpoint, device=self.index_device,
                                              defer_ocr=defer_ocr, min_file_age=min_file_age,
                                              scanned=lambda r=str(root): self._mark_listed(round_key, r))
                         before = per_folder.get(str(root), {})
@@ -336,6 +339,7 @@ class MediaEngine:
                     for k in ("photos", "videos", "audios", "removed", "moved", "reclassified")
                 )
             finally:
+                self.index_device.reset()
                 # Even a failed/partial run may have changed the DB; keep warm cache on no-op scans.
                 if mutated:
                     self.invalidate()
