@@ -16,7 +16,8 @@ dependencies = [
     "rawpy>=0.21",
     "numpy>=1.26",
     "psutil>=5.9",
-    "onnxruntime>=1.20",     # local face detection / recognition
+    "onnxruntime>=1.20; sys_platform != 'win32' or platform_machine != 'AMD64'",
+    "onnxruntime-directml>=1.24.4; sys_platform == 'win32' and platform_machine == 'AMD64'",
     "imageio-ffmpeg>=0.5",   # bundled ffmpeg binary, so video indexing works without a system install
     "pystray>=0.19; sys_platform == 'win32' or sys_platform == 'darwin'",
     "pywebview>=5.0; sys_platform == 'win32'",
@@ -26,7 +27,7 @@ dependencies = [
 demo = ["piexif>=1.1"]
 dev = ["pytest>=8", "piexif>=1.1"]
 build = ["pyinstaller>=6.0"]
-onnx = ["onnxruntime>=1.20", "onnx>=1.16"]
+onnx = ["onnx>=1.16"]
 ocr = ["rapidocr>=3.0", "jieba>=0.42"]
 
 [project.scripts]
@@ -37,3 +38,6 @@ include = ["mediaking*"]
 
 [tool.setuptools.package-data]
 mediaking = ["web/*.html", "web/*.css", "web/*.js", "geodata/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

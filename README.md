@@ -63,6 +63,14 @@ mediaking backup "library-backup.db"                        # 完整性校验快
 
 > 没有现成素材？可运行 `pip install piexif && python scripts/make_demo_library.py demo_library` 生成演示相册。
 
+### Windows 索引加速（试用分支）
+
+新构建的 Windows x64 试用包默认启用 DirectML。已发布的旧安装包不含此改动。打开「相册与索引」可查看当前计算设备、关闭或重新开启显卡，修改从下一批生效。开关按索引库保存。首次检测和每 32 批抽一张与 CPU 对比。显卡初始化或运行失败、向量异常或抽样余弦相似度低于 0.9999 时，当前批用 CPU 重算，本轮后续使用 CPU。原有 ONNX 同模型同精度索引可继续增量更新。更换模型或量化精度仍需单独建库。
+
+- 仅照片与视频帧的图像向量使用 DirectML。文本搜索、人物识别和 OCR 沿用原路径。显卡首次启动可能较慢。
+- 边推理边预读下一批照片或下一个视频。长视频按时间段选取关键帧，时间戳或覆盖不足时退回原来的定时抽帧。
+- 源码版需选择 ONNX 后端及 FP16 或 FP32 模型。请使用独立虚拟环境，避免同时安装 `onnxruntime` 与 `onnxruntime-directml`。PyTorch 后端不使用这个 DirectML 开关。
+
 ## 查询能力一览
 
 | 维度 | 示例 | 实现 |

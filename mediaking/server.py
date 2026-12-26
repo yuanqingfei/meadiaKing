@@ -278,7 +278,7 @@ class MediaKingRequestHandler(BaseHTTPRequestHandler):
             routes = (
                 "/api/login", "/api/logout", "/api/upload",
                 "/api/search", "/api/search-text", "/api/index", "/api/ocr",
-                "/api/jobs/control", "/api/settings/auto-index", "/api/settings/remote",
+                "/api/jobs/control", "/api/settings/index-gpu", "/api/settings/auto-index", "/api/settings/remote",
                 "/api/fs/pick-native", "/api/ui/open", "/api/shutdown",
                 "/api/people/scan", "/api/people/update", "/api/people/merge", "/api/people/clear",
                 "/api/faces/assign", "/api/excluded", "/api/export/save", "/api/export/reveal",
@@ -347,6 +347,10 @@ class MediaKingRequestHandler(BaseHTTPRequestHandler):
             elif path == "/api/jobs/control":
                 job = service.control_job(body.get("id"), body.get("action"))
                 self._send_json(200, {"job": job})
+            elif path == "/api/settings/index-gpu":
+                if not self._is_loopback_client():
+                    raise ServiceError("local_only", "请在本机修改索引设备", 403)
+                self._send_json(200, {"index_gpu": service.set_index_gpu(body.get("enabled"))})
             elif path == "/api/settings/auto-index":
                 self._send_json(200, {"auto_index": service.set_auto_index(body.get("minutes"))})
             elif path == "/api/settings/remote":

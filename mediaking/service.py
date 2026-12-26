@@ -123,6 +123,12 @@ class MediaService:
         self._auto_thread: threading.Thread | None = None
         self._last_auto_check: str | None = None
         self._auto_index_minutes = self._init_auto_index_minutes(auto_index_minutes)
+        if self.engine.db_path.exists():
+            db = DB(self.engine.db_path)
+            try:
+                self.engine.index_device.configure(db.get_kv("index_gpu") != "off")
+            finally:
+                db.conn.close()
 
         self._queue_file = self.engine.db_path.with_name(self.engine.db_path.name + ".jobs.json")
         if self._queue_file.exists():
@@ -215,6 +221,17 @@ class MediaService:
                 "last_check_at": self._last_auto_check,
             }
 
+    def set_index_gpu(self, enabled):
+        if not isinstance(enabled, bool):
+            raise ServiceError("invalid_gpu", "显卡开关必须是布尔值")
+        db = DB(self.engine.db_path)
+        try:
+            db.set_kv("index_gpu", "auto" if enabled else "off")
+        finally:
+            db.conn.close()
+        self.engine.index_device.configure(enabled)
+        return self.engine.index_device.status()
+
     def set_auto_index(self, minutes) -> dict:
         value = self._validate_auto_minutes(minutes)
         db = DB(self.engine.db_path)
@@ -287,6 +304,7 @@ class MediaService:
     def stats(self) -> dict:
         data = self.engine.stats()
         data["auto_index"] = self.auto_index_status()
+        data["index_gpu"] = self.engine.index_device.status()
         data["last_folders"] = self._last_folders() or data["folders"]
         return data
 
@@ -852,6 +870,7 @@ class MediaService:
                 "jobs": self.outstanding_jobs(),
                 "auto_index": self.auto_index_status(),
             }
+            result["index_gpu"] = self.engine.index_device.status()
             try:
                 mem = self._process.memory_info()
             except psutil.Error:

@@ -122,6 +122,27 @@
     $id("loginPassword").value = "";
   }
 
+  function renderGpu(info) {
+    if (!info) return;
+    const box = $id("indexGpu");
+    if (!box.disabled) box.checked = info.enabled;
+    $id("gpuStatus").textContent = [info.device, info.reason || "更改在下一批生效"].join(" · ");
+  }
+
+  async function saveGpu() {
+    const box = $id("indexGpu");
+    box.disabled = true;
+    try {
+      const data = await postJson("/api/settings/index-gpu", { enabled: box.checked });
+      renderGpu(data.index_gpu);
+    } catch (err) {
+      box.checked = !box.checked;
+      showToast(err.message, true);
+    } finally {
+      box.disabled = false;
+    }
+  }
+
   function renderAutoIndex(info) {
     if (!info) return;
     const select = $id("autoIndexSelect");
@@ -191,6 +212,7 @@
     $id("statModel").title = stats.model || "";
     $id("dbInfo").textContent = stats.db_path || "—";
     $id("dbInfoFooter").textContent = stats.db_path ? `索引：${stats.db_path}` : "";
+    renderGpu(stats.index_gpu);
     renderAutoIndex(stats.auto_index);
     const excluded = Number(stats.excluded_screen || 0);
     const excludedNote = $id("excludedNote");
@@ -1176,6 +1198,7 @@
     state.jobTimer = setTimeout(async () => {
       try {
         const data = await requestJson("/api/jobs/current");
+        renderGpu(data.index_gpu);
         renderAutoIndex(data.auto_index);
         const previous = state.job;
         const job = data.job;
@@ -1319,6 +1342,7 @@
     const minutes = Number($id("autoIndexSelect").value || 0);
     try {
       const data = await postJson("/api/settings/auto-index", { minutes });
+      renderGpu(data.index_gpu);
       renderAutoIndex(data.auto_index);
       showToast(minutes > 0 ? `已开启：每 ${minutes} 分钟自动增量索引` : "已关闭后台自动增量索引");
     } catch (err) {
@@ -1432,6 +1456,7 @@
 
     try {
       const data = await requestJson("/api/jobs/current");
+      renderGpu(data.index_gpu);
       renderAutoIndex(data.auto_index);
       const job = data.job;
       if (isActive(job)) {
@@ -2114,6 +2139,7 @@
     $id("uploadInput").addEventListener("change", (ev) => {
       uploadFiles(ev.target.files);
     });
+    $id("indexGpu").addEventListener("change", saveGpu);
     $id("autoIndexSelect").addEventListener("change", saveAutoIndex);
     $id("saveRemoteBtn").addEventListener("click", saveRemoteSettings);
     $id("loginForm").addEventListener("submit", handleLogin);

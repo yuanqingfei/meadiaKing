@@ -30,8 +30,8 @@ def list_roots() -> list[dict]:
         candidates.append(("用户目录", home))
         for letter in string.ascii_uppercase:
             drive = Path(f"{letter}:\\")
-            if drive.exists():
-                candidates.append((f"{letter}: 盘", drive))
+            # Probe in the guarded is_dir() loop below: an offline volume can raise.
+            candidates.append((f"{letter}: 盘", drive))
     else:
         for label, sub in (("图片", "Pictures"), ("视频", "Videos"), ("桌面", "Desktop"), ("下载", "Downloads")):
             candidates.append((label, home / sub))
