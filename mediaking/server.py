@@ -29,7 +29,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 from . import __version__, config, place_report
-from .exports import Exporter, diagnostics_bytes, file_name
+from .exports import Exporter, diagnostics_bytes, file_name, show_in_folder
 from .people import PeopleError
 from .proc import end_process
 from .report import BROWSER_IMAGES, thumb_jpeg, view_jpeg
@@ -281,7 +281,7 @@ class MediaKingRequestHandler(BaseHTTPRequestHandler):
                 "/api/jobs/control", "/api/settings/index-gpu", "/api/settings/auto-index", "/api/settings/remote",
                 "/api/fs/pick-native", "/api/ui/open", "/api/shutdown",
                 "/api/people/scan", "/api/people/update", "/api/people/merge", "/api/people/clear",
-                "/api/faces/assign", "/api/excluded", "/api/export/save", "/api/export/reveal",
+                "/api/faces/assign", "/api/excluded", "/api/export/save", "/api/export/reveal", "/api/location/open",
             )
             if path not in routes:
                 raise ServiceError("not_found", "接口不存在", 404)
@@ -388,6 +388,14 @@ class MediaKingRequestHandler(BaseHTTPRequestHandler):
                 folders = body.get("folders", body.get("folder"))
                 job = service.start_index(folders)
                 self._send_json(202, {"job": job})
+            elif path == "/api/location/open":
+                if not self._is_loopback_client():
+                    raise ServiceError("forbidden_remote_folder", "只能在这台电脑上打开文件夹", 403)
+                original = self._original_path(body.get("id"))
+                if not original.parent.is_dir():
+                    raise ServiceError("folder_missing", "打不开这个文件夹：它可能已被移动或删除，或者移动硬盘、网络盘没有连接。", 404)
+                show_in_folder(original)
+                self._send_json(200, {"ok": True, "found": original.exists()})
             elif path in ("/api/export/save", "/api/export/reveal"):
                 if not self._is_loopback_client():
                     raise ServiceError("forbidden_remote_export", "仅允许在本机选择保存位置", 403)
@@ -478,6 +486,10 @@ class MediaKingRequestHandler(BaseHTTPRequestHandler):
             self._send_json(200, service.engine.people.media_of(
                 self._parse_id(path[len("/api/people/"):]),
                 offset=self._int_query(qs, "offset", 0, 0, 10**9), limit=self._int_query(qs, "limit", 60, 1, 200)))
+        elif path.startswith("/api/location/"):
+            self._require_auth()
+            original = self._original_path(self._parse_id(path[len("/api/location/"):]))
+            self._send_json(200, {"folder": str(original.parent), "path": str(original)})
         elif path.startswith("/api/media-faces/"):
             self._require_auth()
             self._send_json(200, {"faces": service.engine.people.in_media(
@@ -554,6 +566,12 @@ class MediaKingRequestHandler(BaseHTTPRequestHandler):
         data = thumb_jpeg(rec, t=t, size=size)
         self._send_bytes(200, data, "image/jpeg", cache_control="private, max-age=3600",
                          extra_headers={"Content-Disposition": "inline"})
+
+    def _original_path(self, media_id) -> Path:
+        rec = self.server.service.engine.media_record(media_id) if type(media_id) is int else None
+        if rec is None:
+            raise ServiceError("not_found", "找不到这个文件的记录", 404)
+        return Path(rec["path"])
 
     def _serve_view(self, media_id: int):
         """The original, in a form a browser can display instead of offering it as a download."""
