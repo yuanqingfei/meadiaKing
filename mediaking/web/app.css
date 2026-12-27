@@ -590,6 +590,11 @@ button.chip:hover { border-color: rgba(245, 176, 65, 0.65); background: #222b3c;
 .gallery-info { min-width: 0; }
 .gallery-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; font-weight: 650; }
 .gallery-meta { margin-top: 3px; color: var(--muted); font-size: 12px; }
+.gallery-folder { margin-top: 3px; color: var(--muted); font-size: 12px; }
+.gallery-folder[hidden] { display: none; }
+.gallery-folder .path-text { user-select: text; color: #c4cfe4; }
+.gallery-folder button { margin-left: 8px; padding: 0; border: 0; background: none; color: #f0c375; font: inherit; cursor: pointer; white-space: nowrap; }
+.gallery-folder button:hover { text-decoration: underline; }
 .gallery-tools { display: flex; flex: 0 0 auto; align-items: center; gap: 10px; }
 .gallery-counter { color: #c4cfe4; font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 

@@ -32,6 +32,15 @@ def diagnostics_bytes(service) -> bytes:
     return diagnostics.build(service).replace("\n", "\r\n").encode("utf-8-sig")
 
 
+def show_in_folder(path: Path) -> None:
+    """Open the folder of ``path`` in the file manager, with the file selected where that is possible."""
+    if sys.platform == "win32":
+        # Explorer wants exactly this quoting; a list would quote "/select," together with the path.
+        subprocess.Popen(f'explorer /select,"{path}"' if path.exists() else f'explorer "{path.parent}"')
+    else:
+        subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(path.parent)])
+
+
 class Exporter:
     """``choose(folder, name, file_type)`` shows the save dialog and returns a path or ``None``."""
 
@@ -105,9 +114,5 @@ class Exporter:
         path = self._saved
         if path is None or not path.parent.is_dir():
             raise ServiceError("export_missing", "找不到刚才导出的文件夹。", 404)
-        if sys.platform == "win32":
-            # Explorer wants exactly this quoting; a list would quote "/select," together with the path.
-            subprocess.Popen(f'explorer /select,"{path}"' if path.exists() else f'explorer "{path.parent}"')
-        else:
-            subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(path.parent)])
+        show_in_folder(path)
         return {"ok": True}

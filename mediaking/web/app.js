@@ -637,6 +637,7 @@
     $id("galleryNext").disabled = items.length < 2;
     $id("gallerySource").textContent = { ocr: "图片文字匹配", person: "人物照片", excluded: "被隔离的图片" }[state.gallery.source] || "搜索结果";
     renderGalleryFaces(hit);
+    renderGalleryFolder(hit);
 
     const media = $id("galleryMedia");
     media.replaceChildren();
@@ -1696,6 +1697,35 @@
     return result;
   }
 
+  async function renderGalleryFolder(hit) {
+    const row = $id("galleryFolder");
+    row.dataset.media = String(hit.id);
+    row.hidden = true;
+    let location = null;
+    try {
+      location = await requestJson(`/api/location/${hit.id}`);
+    } catch (_err) { /* the photo itself is still useful */ }
+    if (!location || row.dataset.media !== String(hit.id)) return; // moved on to another photo
+    $id("galleryFolderPath").textContent = location.folder;
+    $id("galleryFolderOpen").hidden = state.remote;   // a phone cannot open a folder on the computer
+    row.hidden = false;
+  }
+
+  async function openGalleryFolder() {
+    const shown = $id("galleryFolderPath");
+    const media = $id("galleryFolder").dataset.media;
+    let note = "";
+    try {
+      const result = await postJson("/api/location/open", { id: Number(media) });
+      if (!result.found) note = "（文件已不在这里）";
+    } catch (err) {
+      note = `（${err.message}）`;
+    }
+    if ($id("galleryFolder").dataset.media !== media) return; // moved on to another photo
+    // A toast would be hidden behind the open viewer.
+    if (note && !shown.textContent.endsWith(note)) shown.textContent += note;
+  }
+
   async function renderGalleryFaces(hit) {
     const bar = $id("galleryFaces");
     bar.dataset.media = String(hit.id);
@@ -2188,6 +2218,7 @@
     });
 
     const gallery = $id("galleryDialog");
+    $id("galleryFolderOpen").addEventListener("click", openGalleryFolder);
     $id("galleryClose").addEventListener("click", closeGallery);
     $id("galleryPrev").addEventListener("click", () => stepGallery(-1));
     $id("galleryNext").addEventListener("click", () => stepGallery(1));
