@@ -1435,6 +1435,9 @@ progress::-moz-progress-bar { background: linear-gradient(90deg, var(--accent), 
 .person-move[hidden], .gallery-faces[hidden], .people-strip[hidden] { display: none; }
 .person-media { display: grid; grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 10px; margin: 10px 0 14px; }
 .person-tile { position: relative; }
+.person-from { display: block; margin-top: 4px; overflow: hidden; color: var(--muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.removed-faces { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line-soft); }
+.removed-faces h3 { margin: 0 0 6px; font-size: 16px; font-weight: 650; }
 .person-open { position: relative; display: block; width: 100%; padding: 0; border: 0; border-radius: 10px; overflow: hidden; background: var(--line); cursor: pointer; }
 .person-open > img:first-child { display: block; width: 100%; aspect-ratio: 1; object-fit: cover; }
 .person-open .face-img { position: absolute; right: 6px; bottom: 6px; width: 44px; height: 44px; border: 2px solid var(--panel); }

@@ -284,7 +284,7 @@ class MediaKingRequestHandler(BaseHTTPRequestHandler):
                 "/api/jobs/control", "/api/settings/index-gpu", "/api/settings/auto-index", "/api/settings/remote",
                 "/api/fs/pick-native", "/api/ui/open", "/api/shutdown",
                 "/api/people/scan", "/api/people/update", "/api/people/merge", "/api/people/clear",
-                "/api/people/hide", "/api/people/undo", *_BACKUP_ACTIONS,
+                "/api/people/hide", "/api/people/undo", "/api/faces/restore", *_BACKUP_ACTIONS,
                 "/api/faces/assign", "/api/excluded", "/api/export/save", "/api/export/reveal", "/api/location/open", "/api/original/open",
             )
             if path not in routes:
@@ -351,6 +351,8 @@ class MediaKingRequestHandler(BaseHTTPRequestHandler):
             elif path == "/api/faces/assign":
                 self._send_json(200, service.engine.people.assign(
                     body.get("face_ids"), name=body.get("name"), ignore=bool(body.get("ignore"))))
+            elif path == "/api/faces/restore":
+                self._send_json(200, service.engine.people.put_back(body.get("face_ids")))
             elif path == "/api/excluded":
                 self._send_json(200, service.set_excluded(body.get("ids"), body.get("hidden") is True))
             elif path == "/api/jobs/control":
@@ -500,6 +502,10 @@ class MediaKingRequestHandler(BaseHTTPRequestHandler):
         elif path == "/api/people":
             self._require_auth()
             self._send_json(200, service.engine.people.overview())
+        elif path == "/api/people/removed":
+            self._require_auth()
+            self._send_json(200, service.engine.people.removed(
+                offset=self._int_query(qs, "offset", 0, 0, 10**9), limit=self._int_query(qs, "limit", 60, 1, 200)))
         elif path.startswith("/api/people/"):
             self._require_auth()
             self._send_json(200, service.engine.people.media_of(

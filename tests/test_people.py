@@ -398,3 +398,48 @@ def test_merge_warns_about_people_seen_together_and_history_is_private(album):
     db.conn.close()
     with pytest.raises(PeopleError):
         store.undo(result["undo"]["id"])
+
+
+def test_recycle_bin_puts_faces_back_where_they_came_from(album):
+    path, faces = album
+    store = PeopleStore(path)
+    a, b = _owner(path, faces[0][0]), _owner(path, faces[1][0])
+    store.update(a, name="小明")
+    one, two, other = faces[0][0], faces[0][1], faces[1][0]
+    store.assign([one, two, other], ignore=True)
+    db = DB(path)
+    group_faces(db)                                 # they stay in the bin
+    db.conn.close()
+    bin_ = store.removed()
+    assert store.overview()["removed"] == 3 and {h["face_id"] for h in bin_["hits"]} == {one, two, other}
+    assert {h["face_id"]: h["from"] for h in bin_["hits"]} == {one: "小明", two: "小明", other: "未命名"}
+    page = store.removed(limit=2)
+    assert len(page["hits"]) == 2 and page["next_offset"] == 2 and store.removed(offset=2)["next_offset"] is None
+
+    before = _state(path)
+    result = store.put_back([one, other])
+    assert sorted(result["restored"]) == sorted([one, other]) and result["left"] == 0
+    assert (_owner(path, one), _owner(path, other)) == (a, b) and store.overview()["removed"] == 1
+    store.undo(result["undo"]["id"])
+    assert _state(path) == before
+    assert {h["face_id"]: h["from"] for h in store.removed()["hits"]}[other] == "未命名"
+
+    # A merged group takes its removed faces along; undoing the merge gives them back.
+    merge = store.merge(b, a)
+    assert {h["from"] for h in store.removed()["hits"]} == {"小明"}
+    store.undo(merge["undo"]["id"])
+    store.put_back([other])
+    assert _owner(path, other) == b
+
+
+def test_faces_of_a_vanished_group_need_a_name(album):
+    path, faces = album
+    store = PeopleStore(path)
+    everybody = list(faces[0])
+    store.assign(everybody, ignore=True)            # the whole unnamed group is gone
+    assert all(h["from"] is None for h in store.removed()["hits"])
+    with pytest.raises(PeopleError) as err:
+        store.put_back(everybody)
+    assert err.value.code == "group_gone"
+    store.assign(everybody, name="小明")
+    assert store.overview()["removed"] == 0

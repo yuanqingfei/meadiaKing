@@ -51,6 +51,7 @@
     showHidden: false,
     person: null,
     personHits: [],
+    removed: { hits: [], next: null, picked: new Set() },     // single faces in the recycle bin
     personPicked: new Set(),
     excluded: { view: "hidden", total: 0, hits: [], picked: new Set(), busy: false },
     resident: false,
@@ -595,6 +596,7 @@
   // ---------------------------------------------------------------- gallery
   function galleryItems(source) {
     if (source === "person") return state.personHits;
+    if (source === "removed") return state.removed.hits;
     if (source === "excluded") return state.excluded.hits;
     return source === "ocr" ? state.ocrHits : state.searchHits;
   }
@@ -664,7 +666,7 @@
     $id("galleryOriginal").textContent = state.remote ? openLabel : "在浏览器看";
     $id("galleryPrev").disabled = items.length < 2;
     $id("galleryNext").disabled = items.length < 2;
-    $id("gallerySource").textContent = { ocr: "图片文字匹配", person: "人物照片", excluded: "被隔离的图片" }[state.gallery.source] || "搜索结果";
+    $id("gallerySource").textContent = { ocr: "图片文字匹配", person: "人物照片", removed: "人脸回收站", excluded: "被隔离的图片" }[state.gallery.source] || "搜索结果";
     renderGalleryFaces(hit);
     renderGalleryFolder(hit);
 
@@ -1531,6 +1533,7 @@
   /** Reload what is on screen after groups changed. */
   async function refreshPeople() {
     await loadPeople();
+    if (state.showHidden) await loadRemoved();
     if (!$id("peopleDialog").open || !state.person) return;
     if (state.people.people.some((p) => p.id === state.person.id)) await openPerson(state.person.id);
     else showPeopleList();
@@ -1581,7 +1584,7 @@
       const result = await postJson("/api/people/hide", { ids, hidden });
       state.peoplePicked.clear();
       await refreshPeople();
-      toastWithUndo(hidden ? `已隐藏 ${result.count} 组，可在「已隐藏」里找回` : "已取消隐藏", result.undo);
+      toastWithUndo(hidden ? `已把 ${result.count} 组移到回收站` : `已恢复 ${result.count} 组`, result.undo);
     } catch (err) { showToast(err.message, true); }
   }
 
@@ -1676,7 +1679,7 @@
     if (picked.length > 1 && state.peoplePicked.has(p.id)) {
       openMenu(ev, [
         [`把这 ${picked.length} 组合并为一人`, mergePicked],
-        [state.showHidden ? "取消隐藏所选" : "隐藏所选", () => hidePeople(picked, !state.showHidden)],
+        [state.showHidden ? "恢复所选" : "移到回收站", () => hidePeople(picked, !state.showHidden)],
         ["取消选择", () => { state.peoplePicked.clear(); renderPeople(); }],
       ]);
       return;
@@ -1687,7 +1690,7 @@
         if (name !== null && name !== (p.name || "")) namePerson(p.id, name);
       }],
       ["查看照片", () => openPeopleDialog(p.id)],
-      [p.hidden ? "取消隐藏" : "隐藏", () => hidePeople([p.id], !p.hidden)],
+      [p.hidden ? "恢复" : "移到回收站", () => hidePeople([p.id], !p.hidden)],
     ]);
   }
 
@@ -1751,7 +1754,7 @@
     $id("peoplePick").hidden = !n;
     $id("peoplePickCount").textContent = `已选 ${n} 组`;
     $id("pickMergeBtn").disabled = n < 2;
-    $id("pickHideBtn").textContent = state.showHidden ? "取消隐藏" : "隐藏";
+    $id("pickHideBtn").textContent = state.showHidden ? "恢复" : "移到回收站";
   }
 
   async function loadPeople() {
@@ -1770,6 +1773,7 @@
     if (!data) return;
     const visible = data.people.filter((p) => !p.hidden && p.count);
     const hidden = data.people.filter((p) => p.hidden);
+    if (!hidden.length && !data.removed) state.showHidden = false;      // the recycle bin is empty again
 
     const names = $id("peopleNames");
     names.replaceChildren(...data.people.filter((p) => p.name).map((p) => {
@@ -1796,7 +1800,7 @@
       return btn;
     }));
 
-    $id("peopleLead").textContent = data.enabled
+    $id("peopleLead").textContent = state.showHidden ? "移走的人物和人脸都在这里，可以随时恢复。照片不受影响。" : data.enabled
       ? "点开一个人物并命名，之后就能搜索「妈妈在海边」这样的句子。"
       : "在本机找出照片和视频里的人，按人分组。人脸数据只存在这台电脑的索引里，不会上传，可随时清除。";
     const scan = $id("scanPeopleBtn");
@@ -1827,8 +1831,11 @@
     more.hidden = shown.length <= state.peopleShown;
     more.textContent = `显示更多（还有 ${shown.length - state.peopleShown} 个）`;
     const toggle = $id("showHiddenBtn");
-    toggle.hidden = !hidden.length && !state.showHidden;
-    toggle.textContent = state.showHidden ? "返回全部人物" : `已隐藏 ${hidden.length} 个`;
+    toggle.hidden = !hidden.length && !data.removed && !state.showHidden;
+    toggle.textContent = state.showHidden ? "← 返回全部人物"
+      : `回收站（${[hidden.length && `${hidden.length} 组`, data.removed && `${data.removed} 张人脸`].filter(Boolean).join("，")}）`;
+    if (!state.person) showListTitle();
+    renderRemoved();
     $id("clearPeopleBtn").hidden = !data.enabled || state.remote;
   }
 
@@ -1863,9 +1870,13 @@
     $id("peopleTitle").textContent = `${personLabel(state.person)} · ${state.person.total} 个照片和视频`;
   }
 
+  function showListTitle() {
+    $id("peopleTitle").textContent = state.showHidden ? "人物回收站" : "人物";
+  }
+
   function showPeopleList() {
     state.person = null;
-    $id("peopleTitle").textContent = "人物";
+    showListTitle();
     $id("peopleLead").hidden = false;
     $id("personView").hidden = true;
     $id("peopleList").hidden = false;
@@ -1899,7 +1910,7 @@
       const cover = (summary && summary.cover) || (data.hits[0] && data.hits[0].face_id);
       $id("personCover").style.visibility = cover ? "" : "hidden";
       if (cover) $id("personCover").src = faceUrl(cover);
-      $id("personHideBtn").textContent = data.person.hidden ? "取消隐藏" : "隐藏";
+      $id("personHideBtn").textContent = data.person.hidden ? "恢复" : "移到回收站";
     }
     state.person = { ...data.person, next: data.next_offset, total: data.total };
     showPersonTitle();
@@ -1913,7 +1924,8 @@
     updatePicked();
   }
 
-  function buildPersonTile(hit, index) {
+  /** A photo with the face in question; ``picked`` holds the ticked face ids. */
+  function buildFaceTile(hit, { label, picked, onPick, onOpen, onMenu }) {
     const tile = document.createElement("div");
     tile.className = "person-tile";
     const open = document.createElement("button");
@@ -1926,18 +1938,111 @@
     img.alt = "";
     img.src = `/api/thumb/${hit.id}?size=320${hit.best_t !== null ? `&t=${hit.best_t}` : ""}`;
     open.append(img, faceImg(hit.face_id));
-    open.addEventListener("click", () => openGallery("person", index));
-    open.addEventListener("contextmenu", (ev) => tileMenu(ev, hit, index));
+    open.addEventListener("click", onOpen);
+    open.addEventListener("contextmenu", onMenu);
     const pick = document.createElement("input");
     pick.type = "checkbox";
-    pick.setAttribute("aria-label", `${hit.name} 不是此人`);
+    pick.setAttribute("aria-label", label);
+    pick.checked = picked.has(hit.face_id);
     pick.addEventListener("change", () => {
-      if (pick.checked) state.personPicked.add(hit.face_id);
-      else state.personPicked.delete(hit.face_id);
-      updatePicked();
+      if (pick.checked) picked.add(hit.face_id);
+      else picked.delete(hit.face_id);
+      onPick();
     });
     tile.append(open, pick);
     return tile;
+  }
+
+  function buildPersonTile(hit, index) {
+    return buildFaceTile(hit, {
+      label: `${hit.name} 不是此人`,
+      picked: state.personPicked,
+      onPick: updatePicked,
+      onOpen: () => openGallery("person", index),
+      onMenu: (ev) => tileMenu(ev, hit, index),
+    });
+  }
+
+  // The recycle bin: hidden groups are shown by the people grid, single faces here below it.
+  async function loadRemoved(offset = 0) {
+    const bin = state.removed;
+    const more = $id("removedMoreBtn");
+    if (offset && more.disabled) return;
+    const request = {};
+    bin.request = request;
+    more.disabled = true;
+    try {
+      const data = await requestJson(`/api/people/removed?offset=${offset}&limit=60`);
+      if (bin.request !== request) return;
+      const start = offset ? bin.hits.length : 0;
+      bin.hits = offset ? bin.hits.concat(data.hits) : data.hits;
+      bin.next = data.next_offset;
+      if (!offset) {
+        bin.picked.clear();
+        $id("removedGrid").replaceChildren();
+      }
+      $id("removedGrid").append(...data.hits.map((hit, i) => buildRemovedTile(hit, start + i)));
+      renderRemoved();
+    } catch (err) {
+      if (bin.request === request) showToast(err.message, true);
+    } finally {
+      if (bin.request === request) more.disabled = false;
+    }
+  }
+
+  function buildRemovedTile(hit, index) {
+    const bin = state.removed;
+    const tile = buildFaceTile(hit, {
+      label: `选择 ${hit.name} 里的这张人脸`,
+      picked: bin.picked,
+      onPick: renderRemoved,
+      onOpen: () => openGallery("removed", index),
+      onMenu: (ev) => {
+        const faces = bin.picked.has(hit.face_id) ? [...bin.picked] : [hit.face_id];
+        const many = faces.length > 1 ? `所选 ${faces.length} 张` : "";
+        const items = [
+          [`${many}其实是…`, () => nameRemoved(faces)],
+          ["看大图", () => openGallery("removed", index)],
+        ];
+        if (faces.length > 1 || hit.from) items.unshift([`${many}恢复到原来的人物`, () => putBack(faces)]);
+        openMenu(ev, items);
+      },
+    });
+    const from = document.createElement("span");
+    from.className = "person-from";
+    from.textContent = hit.from ? `原来在「${hit.from}」` : "原来的分组已不在";
+    tile.append(from);
+    return tile;
+  }
+
+  function renderRemoved() {
+    const bin = state.removed;
+    const total = state.people ? state.people.removed : 0;
+    const n = bin.picked.size;
+    $id("removedFaces").hidden = !state.showHidden || !total;
+    $id("removedTitle").textContent = `移走的人脸 · ${total} 张`;
+    $id("removedHint").textContent = n ? `已选 ${n} 张：` : "勾选后可以恢复，或者告诉程序其实是谁。";
+    $id("removedActions").hidden = !n;
+    $id("removedMoreBtn").hidden = bin.next === null;
+  }
+
+  async function putBack(faceIds) {
+    try {
+      const result = await postJson("/api/faces/restore", { face_ids: faceIds });
+      await refreshPeople();
+      toastWithUndo(`已恢复 ${result.restored.length} 张` + (result.left
+        ? `，另有 ${result.left} 张原来的分组已不在，请用「其实是…」给出姓名` : ""), result.undo);
+    } catch (err) { showToast(err.message, true); }
+  }
+
+  async function nameRemoved(faceIds) {
+    const name = await askName("其实是谁？");
+    if (!name) return;
+    try {
+      const result = await postJson("/api/faces/assign", { face_ids: faceIds, name });
+      await refreshPeople();
+      toastWithUndo(`已移到「${name}」`, result.undo);
+    } catch (err) { showToast(err.message, true); }
   }
 
   function updatePicked() {
@@ -1981,7 +2086,7 @@
     const faces = state.personPicked.has(hit.face_id) ? [...state.personPicked] : [hit.face_id];
     const many = faces.length > 1 ? `所选 ${faces.length} 张` : "";
     openMenu(ev, [
-      [`${many}不是此人，移走`, () => moveFaces(faces, { ignore: true }, `已移走 ${faces.length} 张`)],
+      [`${many}不是此人，移到回收站`, () => moveFaces(faces, { ignore: true }, `已把 ${faces.length} 张移到回收站`)],
       [`${many}其实是…`, async () => {
         const name = await askName("其实是谁？");
         if (name) moveFaces(faces, { name }, `已移到「${name}」`);
@@ -1993,6 +2098,7 @@
   async function assignFaces(faceIds, body) {
     const result = await postJson("/api/faces/assign", { face_ids: faceIds, ...body });
     await loadPeople();
+    if (state.showHidden) loadRemoved();
     return result;
   }
 
@@ -2093,7 +2199,12 @@
       } catch (err) { showToast(err.message, true); }
     });
     $id("morePeopleBtn").addEventListener("click", () => { state.peopleShown += 60; renderPeople(); });
-    $id("showHiddenBtn").addEventListener("click", () => { state.showHidden = !state.showHidden; state.peoplePicked.clear(); renderPeople(); });
+    $id("showHiddenBtn").addEventListener("click", () => {
+      state.showHidden = !state.showHidden;
+      state.peoplePicked.clear();
+      renderPeople();
+      if (state.showHidden) loadRemoved();
+    });
     $id("clearPeopleBtn").addEventListener("click", async () => {
       if (!window.confirm("清除全部人脸数据、分组和姓名？\n\n照片和其他索引不受影响，但命名需要重新做。")) return;
       try {
@@ -2112,8 +2223,17 @@
     });
     $id("moveBtn").addEventListener("click", () => {
       const name = $id("moveName").value.trim();
-      moveFaces([...state.personPicked], name ? { name } : {},
-        name ? `已移到「${name}」` : "已移到一个新的未命名人物");
+      const n = state.personPicked.size;
+      moveFaces([...state.personPicked], name ? { name } : { ignore: true },
+        name ? `已移到「${name}」` : `已把 ${n} 张移到回收站`);
+    });
+    $id("removedMoreBtn").addEventListener("click", () => loadRemoved(state.removed.next));
+    $id("removedBackBtn").addEventListener("click", () => putBack([...state.removed.picked]));
+    $id("removedNameBtn").addEventListener("click", () => nameRemoved([...state.removed.picked]));
+    $id("removedClearBtn").addEventListener("click", () => {
+      state.removed.picked.clear();
+      document.querySelectorAll("#removedGrid input").forEach((box) => { box.checked = false; });
+      renderRemoved();
     });
     $id("pickMergeBtn").addEventListener("click", mergePicked);
     $id("pickHideBtn").addEventListener("click", () => hidePeople([...state.peoplePicked], !state.showHidden));
@@ -2360,6 +2480,7 @@
     loadWhenReached($id("loadMoreBtn"), $id("results"));
     loadWhenReached($id("personMoreBtn"), $id("personMedia"));
     loadWhenReached($id("morePeopleBtn"), $id("peopleGrid"));
+    loadWhenReached($id("removedMoreBtn"), $id("removedGrid"));
     loadWhenReached($id("moreExcludedBtn"), $id("excludedGrid"));
   }
 

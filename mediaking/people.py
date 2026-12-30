@@ -357,6 +357,7 @@ class PeopleStore:
                 "models_ready": F.models_ready(),
                 "pending": pending_count(db),
                 "faces": c.execute("SELECT COUNT(*) FROM faces").fetchone()[0],
+                "removed": c.execute("SELECT COUNT(*) FROM faces WHERE person_id IS NULL AND manual=1").fetchone()[0],
                 "people": out,
             }
 
@@ -371,13 +372,29 @@ class PeopleStore:
             total = db.conn.execute(
                 "SELECT COUNT(DISTINCT f.media_id) FROM faces f JOIN media m ON m.id=f.media_id "
                 "WHERE f.person_id=? AND COALESCE(m.is_screen,0)=0", (person_id,)).fetchone()[0]
-            keys = ("id", "kind", "taken_at", "city", "district", "country", "width", "height", "duration", "face_id")
-            hits = [{**{k: r[k] for k in keys}, "address": full_address(r), "place_near": r["place_source"] == "near", "name": Path(r["path"]).name,
-                     "best_t": r["face_t"] if r["kind"] == "video" else None} for r in rows[:limit]]
+            hits = [self._hit(r) for r in rows[:limit]]
             more = len(rows) > limit
             return {"person": {"id": person["id"], "name": person["name"], "hidden": bool(person["hidden"])},
                     "total": total, "hits": hits, "has_more": more,
                     "next_offset": offset + limit if more else None}
+
+    def removed(self, offset: int = 0, limit: int = 60) -> dict:
+        """Single faces the user took out of a group: the recycle bin."""
+        with self._db() as db:
+            rows = db.conn.execute(
+                "SELECT m.*, f.id AS face_id, f.t AS face_t, f.removed_from, p.name AS person_name "
+                "FROM faces f JOIN media m ON m.id=f.media_id LEFT JOIN persons p ON p.id=f.removed_from "
+                "WHERE f.person_id IS NULL AND f.manual=1 ORDER BY m.taken_at DESC, f.id DESC LIMIT ? OFFSET ?",
+                (limit + 1, offset)).fetchall()
+            hits = [{**self._hit(r), "from": None if r["removed_from"] is None else r["person_name"] or "未命名"}
+                    for r in rows[:limit]]
+            return {"hits": hits, "next_offset": offset + limit if len(rows) > limit else None}
+
+    @staticmethod
+    def _hit(r) -> dict:
+        keys = ("id", "kind", "taken_at", "city", "district", "country", "width", "height", "duration", "face_id")
+        return {**{k: r[k] for k in keys}, "address": full_address(r), "place_near": r["place_source"] == "near",
+                "name": Path(r["path"]).name, "best_t": r["face_t"] if r["kind"] == "video" else None}
 
     def in_media(self, media_id: int) -> list[dict]:
         with self._db() as db:
@@ -461,11 +478,18 @@ class PeopleStore:
         return {"persons": [list(r) for r in self._rows(
                     db, "SELECT id,name,hidden,created_at FROM persons WHERE id IN ({})", person_ids)],
                 "faces": [[r["id"], r["media_id"], r["person_id"], r["manual"]] for r in faces],
+                # Faces in the recycle bin remember their group, which may be merged or dropped as well.
+                "removed": [list(r) for r in self._rows(
+                    db, "SELECT id,removed_from FROM faces WHERE removed_from IN ({})", person_ids)],
                 "to": None, "new": None}
 
     @staticmethod
     def _remember(db: DB, label: str, before: dict, *, to=None, new=None) -> dict:
-        """Store the step so it can be undone: ``faces`` went to person ``to``, ``new`` was created."""
+        """Store the step so it can be undone: ``faces`` went to person ``to``, ``new`` was created.
+
+        ``to`` is one person for all, or ``{face id: person id}``."""
+        if isinstance(to, dict):
+            before["faces"], to = [[*f, to[f[0]]] for f in before["faces"]], None
         before.update(to=to, new=new)
         step = db.conn.execute("INSERT INTO people_undo(label,data,created_at) VALUES(?,?,?)", (
             label, json.dumps(before, ensure_ascii=False), datetime.now().isoformat(timespec="seconds"))).lastrowid
@@ -499,7 +523,9 @@ class PeopleStore:
             # A photo indexed again since has new faces, and a face corrected otherwise stays put.
             db.conn.executemany(
                 "UPDATE faces SET person_id=?, manual=? WHERE id=? AND media_id=? AND person_id IS ?",
-                [(moved.get(pid, pid), manual, fid, media, data["to"]) for fid, media, pid, manual in data["faces"]])
+                [(moved.get(f[2], f[2]), f[3], f[0], f[1], f[4] if len(f) > 4 else data["to"]) for f in data["faces"]])
+            db.conn.executemany("UPDATE faces SET removed_from=? WHERE id=? AND person_id IS NULL AND manual=1",
+                                [(moved.get(pid, pid), fid) for fid, pid in data.get("removed", [])])
             if data["new"] is not None:
                 db.conn.execute("DELETE FROM persons WHERE id=? "
                                 "AND NOT EXISTS(SELECT 1 FROM faces WHERE person_id=persons.id)", (data["new"],))
@@ -515,7 +541,10 @@ class PeopleStore:
             for person in data["persons"]:
                 person[0] = moved.get(person[0], person[0])
             for face in data["faces"]:
-                face[2] = moved.get(face[2], face[2])
+                for i in {2, len(face) - 1} - {3}:
+                    face[i] = moved.get(face[i], face[i])
+            for face in data.get("removed", []):
+                face[1] = moved.get(face[1], face[1])
             data["to"], data["new"] = moved.get(data["to"], data["to"]), moved.get(data["new"], data["new"])
             db.conn.execute("UPDATE people_undo SET data=? WHERE id=?",
                             (json.dumps(data, ensure_ascii=False), row["id"]))
@@ -536,7 +565,7 @@ class PeopleStore:
             if hidden is not None:
                 db.conn.execute("UPDATE persons SET hidden=? WHERE id=?", (int(bool(hidden)), person_id))
                 if bool(hidden) != bool(person["hidden"]):
-                    label = label or ("隐藏" if hidden else "取消隐藏")
+                    label = label or ("移到回收站" if hidden else "从回收站恢复")
             row = self._person(db, person_id)
             return {"id": row["id"], "name": row["name"], "hidden": bool(row["hidden"]),
                     "undo": self._remember(db, label, before) if label else None}
@@ -553,7 +582,7 @@ class PeopleStore:
             before = self._snapshot(db, [p["id"] for p in people])
             db.conn.executemany("UPDATE persons SET hidden=? WHERE id=?",
                                 [(int(bool(hidden)), p["id"]) for p in people])
-            label = f"{'隐藏' if hidden else '取消隐藏'} {len(people)} 组"
+            label = f"{'移到回收站' if hidden else '从回收站恢复'}：{len(people)} 组"
             return {"count": len(people), "undo": self._remember(db, label, before)}
 
     def merge(self, source, target) -> dict:
@@ -576,6 +605,7 @@ class PeopleStore:
                 "GROUP BY media_id,t HAVING COUNT(DISTINCT person_id)>1)", [*ids, dest["id"]]).fetchone()[0]
             name = dest["name"] or next((p["name"] for p in sources if p["name"]), None)
             db.conn.executemany("UPDATE faces SET person_id=? WHERE person_id=?", [(dest["id"], i) for i in ids])
+            db.conn.executemany("UPDATE faces SET removed_from=? WHERE removed_from=?", [(dest["id"], i) for i in ids])
             db.conn.executemany("DELETE FROM persons WHERE id=?", [(i,) for i in ids])
             db.conn.execute("UPDATE persons SET name=?, hidden=0 WHERE id=?", (name, dest["id"]))
             label = f"把 {len(ids)} 组合并到「{name or '未命名'}」"
@@ -603,11 +633,31 @@ class PeopleStore:
                     pid = created = db.conn.execute(
                         "INSERT INTO persons(name,created_at) VALUES(?,?)",
                         (name, datetime.now().isoformat(timespec="seconds"))).lastrowid
+            if ignore:
+                db.conn.executemany("UPDATE faces SET removed_from=person_id WHERE id=? AND person_id IS NOT NULL",
+                                    [(i,) for i in face_ids])
             db.conn.executemany("UPDATE faces SET person_id=?, manual=1 WHERE id=?", [(pid, i) for i in face_ids])
             self._drop_empty(db)
-            label = f"移走 {len(face_ids)} 张人脸" + (f"到「{name}」" if name and not ignore else "")
+            label = (f"把 {len(face_ids)} 张人脸移到" + ("回收站" if ignore else f"「{name or '未命名'}」"))
             return {"person_id": pid, "name": name, "faces": len(face_ids),
                     "undo": self._remember(db, label, before, to=pid, new=created)}
+
+    def put_back(self, face_ids) -> dict:
+        """Take faces out of the recycle bin, each into the group it came from.
+
+        Faces whose group no longer exists stay where they are; the user can give them a name."""
+        with self._lock, self._db() as db, db.conn:
+            if not isinstance(face_ids, list) or not face_ids or len(face_ids) > 500:
+                raise PeopleError("invalid_faces", "请选择要恢复的人脸")
+            faces = self._rows(db, "SELECT id,media_id,person_id,manual,removed_from FROM faces "
+                                   "WHERE id IN ({}) AND person_id IS NULL AND manual=1", dict.fromkeys(face_ids))
+            back = {f["id"]: f["removed_from"] for f in faces if f["removed_from"] is not None}
+            if not back:
+                raise PeopleError("group_gone", "原来的那组已经不在了，请用「其实是…」给出姓名", 409)
+            before = self._snapshot(db, set(back.values()), [f for f in faces if f["id"] in back])
+            db.conn.executemany("UPDATE faces SET person_id=removed_from WHERE id=?", [(i,) for i in back])
+            return {"restored": list(back), "left": len(set(face_ids)) - len(back),
+                    "undo": self._remember(db, f"从回收站恢复 {len(back)} 张人脸", before, to=back)}
 
     def clear(self) -> None:
         """Delete every face vector, crop and person, and switch recognition off."""

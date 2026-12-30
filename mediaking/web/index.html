@@ -317,11 +317,24 @@
         <div id="peoplePick" class="people-pick" role="group" aria-label="对所选人物" hidden>
           <span id="peoplePickCount"></span>
           <button class="btn btn-primary btn-sm" id="pickMergeBtn" type="button">合并为一人</button>
-          <button class="btn btn-ghost btn-sm" id="pickHideBtn" type="button">隐藏</button>
+          <button class="btn btn-ghost btn-sm" id="pickHideBtn" type="button">移到回收站</button>
           <button class="btn btn-quiet btn-sm" id="pickClearBtn" type="button">取消选择</button>
         </div>
         <div id="peopleGrid" class="people-grid"></div>
         <button class="btn btn-ghost btn-sm" id="morePeopleBtn" type="button" hidden></button>
+        <section id="removedFaces" class="removed-faces" aria-labelledby="removedTitle" hidden>
+          <h3 id="removedTitle"></h3>
+          <div class="person-tools">
+            <span id="removedHint" class="muted"></span>
+            <span id="removedActions" class="person-move" hidden>
+              <button class="btn btn-primary btn-sm" id="removedBackBtn" type="button">恢复到原来的人物</button>
+              <button class="btn btn-ghost btn-sm" id="removedNameBtn" type="button">其实是…</button>
+              <button class="btn btn-quiet btn-sm" id="removedClearBtn" type="button">取消选择</button>
+            </span>
+          </div>
+          <div id="removedGrid" class="person-media"></div>
+          <button class="btn btn-ghost btn-sm" id="removedMoreBtn" type="button" hidden>加载更多</button>
+        </section>
         <div class="people-foot">
           <button class="btn btn-quiet btn-sm" id="clearPeopleBtn" type="button" hidden>清除所有人物数据</button>
         </div>
@@ -334,13 +347,13 @@
           <label class="visually-hidden" for="personName">姓名</label>
           <input id="personName" type="text" maxlength="40" autocomplete="off" placeholder="这是谁？例如：妈妈、小明">
           <button class="btn btn-primary btn-sm" type="submit">保存姓名</button>
-          <button class="btn btn-ghost btn-sm" id="personHideBtn" type="button">隐藏</button>
+          <button class="btn btn-ghost btn-sm" id="personHideBtn" type="button">移到回收站</button>
         </form>
         <div class="person-tools">
           <span id="personHint" class="muted">认错了？勾选不是此人的照片，再选择移到哪里。</span>
           <span id="personMove" class="person-move" hidden>
             <input id="moveName" list="peopleNames" type="text" maxlength="40" autocomplete="off"
-                   placeholder="正确的姓名（可留空）" aria-label="正确的姓名">
+                   placeholder="正确的姓名（留空则进回收站）" aria-label="正确的姓名">
             <button class="btn btn-primary btn-sm" id="moveBtn" type="button">移走所选</button>
           </span>
         </div>
