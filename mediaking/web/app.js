@@ -1615,10 +1615,19 @@
   }
 
   async function openPerson(id, offset = 0) {
+    const more = $id("personMoreBtn");
+    if (offset && more.disabled) return;
+    const request = {};
+    state.personRequest = request;
+    more.disabled = true;
     let data;
     try {
       data = await requestJson(`/api/people/${id}?offset=${offset}&limit=60`);
+      if (state.personRequest !== request) return;      // another person was opened meanwhile
+      more.disabled = false;
     } catch (err) {
+      if (state.personRequest !== request) return;
+      more.disabled = false;
       showToast(err.message, true);
       if (err.status === 404) { showPeopleList(); loadPeople(); }
       return;
@@ -1953,6 +1962,33 @@
     });
   }
 
+  // ---------------------------------------------------------------- loading more while scrolling
+  /** Press ``button`` when it scrolls into reach. It stays a normal button: for the keyboard, and
+   *  for another try after an error, because a round that added nothing does not repeat itself. */
+  function loadWhenReached(button, list) {
+    if (!("IntersectionObserver" in window)) return;
+    const root = button.closest("dialog");
+    const observer = new IntersectionObserver(async (entries) => {
+      if (!entries[entries.length - 1].isIntersecting || button.disabled) return;
+      const before = list.childElementCount;
+      button.click();
+      do {
+        await new Promise((resolve) => setTimeout(resolve, 60));
+      } while (button.disabled);
+      if (list.childElementCount === before) return;
+      observer.unobserve(button);           // still in reach on a tall screen? then once more
+      observer.observe(button);
+    }, { root, rootMargin: "0px 0px 700px 0px" });
+    observer.observe(button);
+  }
+
+  function bindAutoLoading() {
+    loadWhenReached($id("loadMoreBtn"), $id("results"));
+    loadWhenReached($id("personMoreBtn"), $id("personMedia"));
+    loadWhenReached($id("morePeopleBtn"), $id("peopleGrid"));
+    loadWhenReached($id("moreExcludedBtn"), $id("excludedGrid"));
+  }
+
   // ---------------------------------------------------------------- saving exports
   // The app window saves through its own dialog, so "open folder" opens the folder that was chosen.
   // A normal browser downloads the link as usual.
@@ -2222,6 +2258,7 @@
     bindPeopleEvents();
     bindPlacesEvents();
     bindExcludedEvents();
+    bindAutoLoading();
 
     const dialog = $id("indexDialog");
     dialog.addEventListener("click", (ev) => {
