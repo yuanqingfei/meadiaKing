@@ -58,6 +58,12 @@ CREATE TABLE IF NOT EXISTS faces(
 );
 CREATE INDEX IF NOT EXISTS idx_faces_media ON faces(media_id);
 CREATE INDEX IF NOT EXISTS idx_faces_person ON faces(person_id);
+CREATE TABLE IF NOT EXISTS people_undo(     -- how to take back the last corrections, newest first
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    label TEXT NOT NULL,
+    data TEXT NOT NULL,
+    created_at TEXT
+);
 CREATE TABLE IF NOT EXISTS index_todo(
     root TEXT NOT NULL,
     path TEXT NOT NULL,

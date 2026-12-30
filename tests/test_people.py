@@ -319,3 +319,82 @@ def test_background_start_detects_running_instance_without_opening_ui(tmp_path):
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def _state(path: Path):
+    db = DB(path)
+    try:
+        return ([tuple(r) for r in db.conn.execute("SELECT id,name,hidden FROM persons ORDER BY id")],
+                [tuple(r) for r in db.conn.execute("SELECT id,person_id,manual FROM faces ORDER BY id")])
+    finally:
+        db.conn.close()
+
+
+def test_every_correction_can_be_undone_in_order(album):
+    path, faces = album
+    store = PeopleStore(path)
+    a, b = _owner(path, faces[0][0]), _owner(path, faces[1][0])
+    states, steps = [_state(path)], []
+
+    def do(result):
+        steps.append(result["undo"]["id"])
+        states.append(_state(path))
+        return result
+
+    do(store.update(a, name="小明"))
+    do(store.hide([a, b]))
+    do(store.assign([faces[0][0]], name="小红"))
+    do(store.assign([faces[0][1]], ignore=True))
+    merged = do(store.merge([b], a))
+    assert merged["name"] == "小明" and merged["undo"]["label"] == "把 1 组合并到「小明」"
+    do(store.assign([f for f in faces[1][:2]]))
+    assert store.update(a, name="小明")["undo"] is None         # nothing changed
+    with pytest.raises(PeopleError) as err:
+        store.undo(steps[0])
+    assert err.value.status == 409
+    while steps:
+        assert _state(path) == states.pop()
+        assert store.overview()["undo"]["id"] == steps[-1]
+        store.undo(steps.pop())
+    assert _state(path) == states.pop() and store.overview()["undo"] is None
+
+
+def test_undo_survives_reused_numbers_and_keeps_later_faces(album):
+    path, faces = album
+    store = PeopleStore(path)
+    a, b = sorted((_owner(path, faces[0][0]), _owner(path, faces[1][0])))
+    ours = faces[0] if _owner(path, faces[0][0]) == b else faces[1]
+    first = store.update(b, name="小明")["undo"]["id"]
+    step = store.merge(b, a)["undo"]["id"]
+    db = DB(path)
+    with db.conn:           # recognition creates somebody new, who gets the freed number
+        fresh = db.conn.execute("INSERT INTO persons(name,created_at) VALUES('新来的','2030-01-01')").lastrowid
+        late = _face(db, db.conn.execute("SELECT MIN(id) FROM media").fetchone()[0], _person_vec(5, 1), t=9.0)
+        db.conn.execute("UPDATE faces SET person_id=? WHERE id=?", (a, late))
+    db.conn.close()
+    assert fresh == b
+    store.undo(step)
+    back = _owner(path, ours[0])
+    assert back not in (a, b) and _owner(path, late) == a
+    names = {p["id"]: p["name"] for p in store.overview()["people"]}
+    assert names[back] == "小明" and names[b] == "新来的"
+    store.undo(first)
+    names = {p["id"]: p["name"] for p in store.overview()["people"]}
+    assert names[back] is None and names[b] == "新来的"
+
+
+def test_merge_warns_about_people_seen_together_and_history_is_private(album):
+    path, faces = album
+    store = PeopleStore(path)
+    result = store.merge(_owner(path, faces[1][0]), _owner(path, faces[0][0]))
+    db = DB(path)
+    shared = db.conn.execute("SELECT COUNT(*) FROM (SELECT 1 FROM faces WHERE person_id=? "
+                             "GROUP BY media_id,t HAVING COUNT(*)>1)", (result["id"],)).fetchone()[0]
+    db.conn.close()
+    assert result["together"] == shared > 0
+    store.clear()
+    db = DB(path)
+    assert db.conn.execute("SELECT COUNT(*) FROM people_undo").fetchone()[0] == 0
+    db.conn.close()
+    with pytest.raises(PeopleError):
+        store.undo(result["undo"]["id"])

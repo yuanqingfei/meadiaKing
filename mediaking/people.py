@@ -9,6 +9,7 @@ Principles
 from __future__ import annotations
 
 import io
+import json
 import sqlite3
 import threading
 from collections.abc import Callable
@@ -30,6 +31,7 @@ NEIGHBOURS = 40
 EXEMPLARS = 200        # vectors compared per known person
 FIRST_GROUP = 300      # regroup after 300, 600, 1200 … files so people appear during a long scan
 VIDEO_FACES = 10
+UNDO_STEPS = 20       # corrections that can be taken back
 MAX_NAME = 40
 
 _PENDING = ("FROM media m LEFT JOIN face_scan s ON s.media_id=m.id AND s.version=? "
@@ -347,7 +349,9 @@ class PeopleStore:
                 if p["count"] or p["name"]:
                     out.append(p)
             out.sort(key=lambda p: (p["hidden"], p["name"] is None, -p["count"], p["id"]))
+            step = self._last_step(db)
             return {
+                "undo": {"id": step["id"], "label": step["label"]} if step else None,
                 "enabled": db.get_kv("faces_enabled") == "1",
                 "available": F.runtime_available(),
                 "models_ready": F.models_ready(),
@@ -447,35 +451,136 @@ class PeopleStore:
         db.conn.execute("DELETE FROM persons WHERE name IS NULL "
                         "AND NOT EXISTS(SELECT 1 FROM faces WHERE person_id=persons.id)")
 
+    @staticmethod
+    def _rows(db: DB, sql: str, ids) -> list[sqlite3.Row]:
+        ids = list(ids)
+        return db.conn.execute(sql.format(",".join("?" * len(ids))), ids).fetchall()
+
+    def _snapshot(self, db: DB, person_ids, faces=()) -> dict:
+        """What ``_remember`` needs, taken before anything changes."""
+        return {"persons": [list(r) for r in self._rows(
+                    db, "SELECT id,name,hidden,created_at FROM persons WHERE id IN ({})", person_ids)],
+                "faces": [[r["id"], r["media_id"], r["person_id"], r["manual"]] for r in faces],
+                "to": None, "new": None}
+
+    @staticmethod
+    def _remember(db: DB, label: str, before: dict, *, to=None, new=None) -> dict:
+        """Store the step so it can be undone: ``faces`` went to person ``to``, ``new`` was created."""
+        before.update(to=to, new=new)
+        step = db.conn.execute("INSERT INTO people_undo(label,data,created_at) VALUES(?,?,?)", (
+            label, json.dumps(before, ensure_ascii=False), datetime.now().isoformat(timespec="seconds"))).lastrowid
+        db.conn.execute("DELETE FROM people_undo WHERE id<=?", (step - UNDO_STEPS,))
+        return {"id": step, "label": label}
+
+    @staticmethod
+    def _last_step(db: DB) -> sqlite3.Row | None:
+        return db.conn.execute("SELECT * FROM people_undo ORDER BY id DESC LIMIT 1").fetchone()
+
+    def undo(self, step_id) -> dict:
+        """Take back the newest step. Steps only come off in order, so names and groups always fit."""
+        with self._lock, self._db() as db, db.conn:
+            step = self._last_step(db)
+            if step is None or step["id"] != step_id:
+                raise PeopleError("undo_gone", "这一步已经撤销过，或者后面又做了别的更正", 409)
+            db.conn.execute("DELETE FROM people_undo WHERE id=?", (step["id"],))
+            data = json.loads(step["data"])
+            moved: dict[int, int] = {}
+            known = {r["id"]: r["created_at"] for r in self._rows(
+                db, "SELECT id,created_at FROM persons WHERE id IN ({})", [p[0] for p in data["persons"]])}
+            for pid, name, hidden, created in data["persons"]:
+                if pid in known and known[pid] == created:
+                    db.conn.execute("UPDATE persons SET name=?, hidden=? WHERE id=?", (name, hidden, pid))
+                    continue
+                # Deleted since. SQLite may have given its number to somebody else.
+                back = db.conn.execute("INSERT INTO persons(id,name,hidden,created_at) VALUES(?,?,?,?)",
+                                       (None if pid in known else pid, name, hidden, created)).lastrowid
+                if back != pid:
+                    moved[pid] = back
+            # A photo indexed again since has new faces, and a face corrected otherwise stays put.
+            db.conn.executemany(
+                "UPDATE faces SET person_id=?, manual=? WHERE id=? AND media_id=? AND person_id IS ?",
+                [(moved.get(pid, pid), manual, fid, media, data["to"]) for fid, media, pid, manual in data["faces"]])
+            if data["new"] is not None:
+                db.conn.execute("DELETE FROM persons WHERE id=? "
+                                "AND NOT EXISTS(SELECT 1 FROM faces WHERE person_id=persons.id)", (data["new"],))
+            self._drop_empty(db)
+            if moved:
+                self._renumber(db, moved)
+            return {"label": step["label"]}
+
+    @staticmethod
+    def _renumber(db: DB, moved: dict[int, int]) -> None:
+        for row in db.conn.execute("SELECT id,data FROM people_undo").fetchall():
+            data = json.loads(row["data"])
+            for person in data["persons"]:
+                person[0] = moved.get(person[0], person[0])
+            for face in data["faces"]:
+                face[2] = moved.get(face[2], face[2])
+            data["to"], data["new"] = moved.get(data["to"], data["to"]), moved.get(data["new"], data["new"])
+            db.conn.execute("UPDATE people_undo SET data=? WHERE id=?",
+                            (json.dumps(data, ensure_ascii=False), row["id"]))
+
     def update(self, person_id, *, hidden=None, **fields) -> dict:
         with self._lock, self._db() as db, db.conn:
             person = self._person(db, person_id)
+            before = self._snapshot(db, [person["id"]])
+            label = None
             if "name" in fields:
                 name = self._clean_name(fields["name"])
                 other = self._by_name(db, name) if name else None
                 if other is not None and other["id"] != person["id"]:
                     raise PeopleError("name_exists", f"已经有一位「{other['name']}」", 409)
                 db.conn.execute("UPDATE persons SET name=? WHERE id=?", (name, person_id))
+                if name != person["name"]:
+                    label = f"命名为「{name}」" if name else f"清除姓名「{person['name']}」"
             if hidden is not None:
                 db.conn.execute("UPDATE persons SET hidden=? WHERE id=?", (int(bool(hidden)), person_id))
+                if bool(hidden) != bool(person["hidden"]):
+                    label = label or ("隐藏" if hidden else "取消隐藏")
             row = self._person(db, person_id)
-            return {"id": row["id"], "name": row["name"], "hidden": bool(row["hidden"])}
+            return {"id": row["id"], "name": row["name"], "hidden": bool(row["hidden"]),
+                    "undo": self._remember(db, label, before) if label else None}
 
-    def merge(self, source_id, target) -> dict:
-        """Move everybody in ``source_id`` to ``target`` (a person id or an existing name)."""
+    def _persons(self, db: DB, ids) -> list[sqlite3.Row]:
+        if not isinstance(ids, list) or not ids or len(ids) > 500:
+            raise PeopleError("invalid_person", "请选择人物")
+        return [self._person(db, i) for i in dict.fromkeys(ids)]
+
+    def hide(self, ids, hidden: bool = True) -> dict:
+        """Hide (or show again) several people in one step."""
         with self._lock, self._db() as db, db.conn:
-            source = self._person(db, source_id)
+            people = self._persons(db, ids)
+            before = self._snapshot(db, [p["id"] for p in people])
+            db.conn.executemany("UPDATE persons SET hidden=? WHERE id=?",
+                                [(int(bool(hidden)), p["id"]) for p in people])
+            label = f"{'隐藏' if hidden else '取消隐藏'} {len(people)} 组"
+            return {"count": len(people), "undo": self._remember(db, label, before)}
+
+    def merge(self, source, target) -> dict:
+        """Move everybody in ``source`` (an id or a list) to ``target`` (a person id or an existing name)."""
+        with self._lock, self._db() as db, db.conn:
+            sources = self._persons(db, source if isinstance(source, list) else [source])
             if isinstance(target, str):
                 found = self._by_name(db, self._clean_name(target) or "")
                 target = found["id"] if found else None
             dest = self._person(db, target)
-            if source["id"] == dest["id"]:
+            ids = [p["id"] for p in sources]
+            if dest["id"] in ids:
                 raise PeopleError("same_person", "不能与自己合并")
-            db.conn.execute("UPDATE faces SET person_id=? WHERE person_id=?", (dest["id"], source["id"]))
-            db.conn.execute("UPDATE persons SET name=COALESCE(name,?), hidden=0 WHERE id=?",
-                            (source["name"], dest["id"]))
-            db.conn.execute("DELETE FROM persons WHERE id=?", (source["id"],))
-            return {"id": dest["id"], "name": dest["name"] or source["name"]}
+            faces = self._rows(db, "SELECT id,media_id,person_id,manual FROM faces WHERE person_id IN ({})", ids)
+            before = self._snapshot(db, [*ids, dest["id"]], faces)
+            # Two faces in one picture are two people, so tell the user when that would be joined.
+            marks = ",".join("?" * (len(ids) + 1))
+            together = db.conn.execute(
+                f"SELECT COUNT(*) FROM (SELECT 1 FROM faces WHERE person_id IN ({marks}) "
+                "GROUP BY media_id,t HAVING COUNT(DISTINCT person_id)>1)", [*ids, dest["id"]]).fetchone()[0]
+            name = dest["name"] or next((p["name"] for p in sources if p["name"]), None)
+            db.conn.executemany("UPDATE faces SET person_id=? WHERE person_id=?", [(dest["id"], i) for i in ids])
+            db.conn.executemany("DELETE FROM persons WHERE id=?", [(i,) for i in ids])
+            db.conn.execute("UPDATE persons SET name=?, hidden=0 WHERE id=?", (name, dest["id"]))
+            label = f"把 {len(ids)} 组合并到「{name or '未命名'}」"
+            return {"id": dest["id"], "name": name, "together": together,
+                    "undo": self._remember(db, label, before, to=dest["id"])}
 
     def assign(self, face_ids, *, name=None, ignore: bool = False) -> dict:
         """Correct faces: give them to ``name`` (created if new), a new unnamed person, or nobody."""
@@ -484,26 +589,32 @@ class PeopleStore:
             raise PeopleError("invalid_faces", "请选择要更正的人脸")
         name = self._clean_name(name)
         with self._lock, self._db() as db, db.conn:
-            marks = ",".join("?" * len(face_ids))
-            if db.conn.execute(f"SELECT COUNT(*) FROM faces WHERE id IN ({marks})",
-                               face_ids).fetchone()[0] != len(set(face_ids)):
+            face_ids = list(dict.fromkeys(face_ids))
+            faces = self._rows(db, "SELECT id,media_id,person_id,manual FROM faces WHERE id IN ({})", face_ids)
+            if len(faces) != len(face_ids):
                 raise PeopleError("face_not_found", "人脸不存在，照片可能刚被重新索引", 404)
-            pid = None
+            before = self._snapshot(db, {f["person_id"] for f in faces if f["person_id"] is not None}, faces)
+            pid = created = None
             if not ignore:
                 found = self._by_name(db, name) if name else None
-                pid = found["id"] if found else db.conn.execute(
-                    "INSERT INTO persons(name,created_at) VALUES(?,?)",
-                    (name, datetime.now().isoformat(timespec="seconds"))).lastrowid
-            db.conn.execute(f"UPDATE faces SET person_id=?, manual=1 WHERE id IN ({marks})", [pid, *face_ids])
+                if found:
+                    pid = found["id"]
+                else:
+                    pid = created = db.conn.execute(
+                        "INSERT INTO persons(name,created_at) VALUES(?,?)",
+                        (name, datetime.now().isoformat(timespec="seconds"))).lastrowid
+            db.conn.executemany("UPDATE faces SET person_id=?, manual=1 WHERE id=?", [(pid, i) for i in face_ids])
             self._drop_empty(db)
-            return {"person_id": pid, "name": name, "faces": len(face_ids)}
+            label = f"移走 {len(face_ids)} 张人脸" + (f"到「{name}」" if name and not ignore else "")
+            return {"person_id": pid, "name": name, "faces": len(face_ids),
+                    "undo": self._remember(db, label, before, to=pid, new=created)}
 
     def clear(self) -> None:
         """Delete every face vector, crop and person, and switch recognition off."""
         with self._lock, self._db() as db:
             db.conn.execute("PRAGMA secure_delete=ON")
             with db.conn:
-                for table in ("faces", "face_scan", "persons"):
+                for table in ("faces", "face_scan", "persons", "people_undo"):
                     db.conn.execute(f"DELETE FROM {table}")
                 db.conn.execute("INSERT OR REPLACE INTO kv(key,value) VALUES('faces_enabled','0')")
 

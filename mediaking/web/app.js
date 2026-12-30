@@ -46,6 +46,8 @@
     people: null,
     places: null,
     peopleShown: 60,
+    peoplePicked: new Set(),            // groups ticked in the people window
+    dragPeople: null,                   // groups being dragged
     showHidden: false,
     person: null,
     personHits: [],
@@ -94,9 +96,25 @@
     return String(name).split("/").pop();
   }
 
-  function showToast(message, isError = false) {
+  /** Everything outside an open window ignores clicks, so floating elements move into the top one. */
+  function intoTopWindow(el) {
+    const host = [...document.querySelectorAll("dialog[open]")].pop() || document.body;
+    if (el.parentNode !== host) host.append(el);
+  }
+
+  /** ``action`` is an optional ``{label, run}`` button; the message then stays longer. */
+  function showToast(message, isError = false, action = null) {
     const el = $id("toast");
+    intoTopWindow(el);
     el.textContent = message;
+    if (action) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "toast-action";
+      btn.textContent = action.label;
+      btn.addEventListener("click", action.run, { once: true });
+      el.append(btn);
+    }
     el.classList.toggle("error", Boolean(isError));
     el.hidden = false;
     if (el.showPopover) {           // above an open dialog, which would cover it otherwise
@@ -107,7 +125,7 @@
     state.toastTimer = setTimeout(() => {
       if (el.hidePopover) el.hidePopover();
       el.hidden = true;
-    }, isError ? 6000 : 3800);
+    }, action ? 12000 : (isError ? 6000 : 3800));
   }
 
   function showLoginScreen(message = "") {
@@ -1509,6 +1527,233 @@
     return btn;
   }
 
+  // Correcting groups: every change goes through the server, which remembers how to undo it.
+  /** Reload what is on screen after groups changed. */
+  async function refreshPeople() {
+    await loadPeople();
+    if (!$id("peopleDialog").open || !state.person) return;
+    if (state.people.people.some((p) => p.id === state.person.id)) await openPerson(state.person.id);
+    else showPeopleList();
+  }
+
+  function toastWithUndo(message, step) {
+    showToast(message, false, step ? { label: "撤销", run: () => undoPeople(step) } : null);
+  }
+
+  async function undoPeople(step) {
+    try {
+      await postJson("/api/people/undo", { id: step.id });
+      showToast(`已撤销：${step.label}`);
+    } catch (err) { showToast(err.message, true); }
+    await refreshPeople();
+  }
+
+  async function mergePeople(ids, into) {
+    const known = new Map(state.people.people.map((p) => [p.id, p]));
+    const target = known.get(into);
+    const sources = ids.filter((id) => id !== into && known.has(id));
+    if (!target || !sources.length) return;
+    const names = [...new Set([target, ...sources.map((id) => known.get(id))].map((p) => p.name).filter(Boolean))];
+    if (names.length > 1 && !window.confirm(
+      `这几组的名字不同：${names.join("、")}。\n\n合并后都叫「${names[0]}」，确定是同一个人吗？`)) return;
+    try {
+      const { person } = await postJson("/api/people/merge", { ids: sources, into });
+      state.peoplePicked.clear();
+      const doubt = person.together
+        ? `。注意：他们在 ${person.together} 个画面里同时出现过，可能不是同一个人` : "";
+      await refreshPeople();
+      toastWithUndo(`已合并到「${personLabel(person)}」${doubt}`, person.undo);
+    } catch (err) {
+      showToast(err.message, true);
+      loadPeople();
+    }
+  }
+
+  function mergePicked() {
+    // The group with a name wins, then the biggest one: the server lists people in that order.
+    const picked = state.people.people.filter((p) => state.peoplePicked.has(p.id))
+      .sort((a, b) => Boolean(b.name) - Boolean(a.name) || b.count - a.count);
+    if (picked.length > 1) mergePeople(picked.map((p) => p.id), picked[0].id);
+  }
+
+  async function hidePeople(ids, hidden) {
+    try {
+      const result = await postJson("/api/people/hide", { ids, hidden });
+      state.peoplePicked.clear();
+      await refreshPeople();
+      toastWithUndo(hidden ? `已隐藏 ${result.count} 组，可在「已隐藏」里找回` : "已取消隐藏", result.undo);
+    } catch (err) { showToast(err.message, true); }
+  }
+
+  /** Name a group; the same name as another group means the same person, after asking. */
+  async function namePerson(id, name) {
+    try {
+      const { person } = await postJson("/api/people/update", { id, name });
+      await loadPeople();
+      toastWithUndo(name ? `已命名为「${name}」，现在可以直接搜索这个名字。` : "已清除姓名", person.undo);
+      return true;
+    } catch (err) {
+      if (err.code !== "name_exists") { showToast(err.message, true); return false; }
+      if (!window.confirm(`已经有一位「${name}」。是同一个人吗？\n\n确定后会把两组合并。`)) return false;
+      try {
+        const { person } = await postJson("/api/people/merge", { id, into: name });
+        await loadPeople();
+        toastWithUndo(`已合并到「${name}」`, person.undo);
+        return true;
+      } catch (e) { showToast(e.message, true); return false; }
+    }
+  }
+
+  /** Ask for a name in a small window; resolves to null when cancelled. */
+  function askName(title, value = "") {
+    const dialog = $id("nameDialog");
+    $id("nameTitle").textContent = title;
+    $id("nameInput").value = value;
+    dialog.returnValue = "";
+    dialog.showModal();
+    $id("nameInput").select();
+    return new Promise((resolve) => {
+      dialog.addEventListener("close", () => {
+        resolve(dialog.returnValue === "ok" ? $id("nameInput").value.trim() : null);
+      }, { once: true });
+    });
+  }
+
+  function closeMenu() {
+    const menu = $id("contextMenu");
+    if (menu.hidden) return;
+    if (menu.hidePopover) menu.hidePopover();
+    menu.hidden = true;
+  }
+
+  /** ``items`` is a list of ``[label, action]``. */
+  function openMenu(ev, items) {
+    ev.preventDefault();
+    closeMenu();
+    const menu = $id("contextMenu");
+    intoTopWindow(menu);
+    menu.replaceChildren(...items.map(([label, run]) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.setAttribute("role", "menuitem");
+      btn.textContent = label;
+      btn.addEventListener("click", () => { closeMenu(); run(); });
+      return btn;
+    }));
+    menu.hidden = false;
+    menu.dataset.opened = String(performance.now());
+    if (menu.showPopover) menu.showPopover();
+    menu.style.left = `${Math.max(8, Math.min(ev.clientX, window.innerWidth - menu.offsetWidth - 8))}px`;
+    menu.style.top = `${Math.max(8, Math.min(ev.clientY, window.innerHeight - menu.offsetHeight - 8))}px`;
+    menu.firstChild.focus({ preventScroll: true });
+  }
+
+  function bindMenu() {
+    const menu = $id("contextMenu");
+    document.addEventListener("pointerdown", (ev) => { if (!menu.contains(ev.target)) closeMenu(); }, true);
+    document.addEventListener("scroll", () => {     // the end of an earlier scroll does not count
+      if (performance.now() - Number(menu.dataset.opened) > 250) closeMenu();
+    }, true);
+    window.addEventListener("blur", closeMenu);
+    document.addEventListener("keydown", (ev) => {
+      if (menu.hidden) return;
+      if (ev.key === "Escape" || ev.key === "Tab") {
+        ev.preventDefault();                // only the menu, not the window below it
+        ev.stopPropagation();
+        closeMenu();
+      } else if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const all = [...menu.children];
+        const step = ev.key === "ArrowDown" ? 1 : -1;
+        all[(all.indexOf(document.activeElement) + step + all.length) % all.length].focus();
+      }
+    }, true);
+  }
+
+  function personMenu(ev, p) {
+    const picked = [...state.peoplePicked];
+    if (picked.length > 1 && state.peoplePicked.has(p.id)) {
+      openMenu(ev, [
+        [`把这 ${picked.length} 组合并为一人`, mergePicked],
+        [state.showHidden ? "取消隐藏所选" : "隐藏所选", () => hidePeople(picked, !state.showHidden)],
+        ["取消选择", () => { state.peoplePicked.clear(); renderPeople(); }],
+      ]);
+      return;
+    }
+    openMenu(ev, [
+      [p.name ? "重新命名…" : "命名…", async () => {
+        const name = await askName("这是谁？", p.name || "");
+        if (name !== null && name !== (p.name || "")) namePerson(p.id, name);
+      }],
+      ["查看照片", () => openPeopleDialog(p.id)],
+      [p.hidden ? "取消隐藏" : "隐藏", () => hidePeople([p.id], !p.hidden)],
+    ]);
+  }
+
+  /** Right click for a menu; with a mouse, drag onto somebody else to merge. */
+  function makePersonActive(btn, p) {
+    btn.addEventListener("contextmenu", (ev) => personMenu(ev, p));
+    if (!window.matchMedia("(pointer: fine)").matches) return;
+    btn.draggable = true;
+    btn.querySelector("img").draggable = false;
+    btn.addEventListener("dragstart", (ev) => {
+      state.dragPeople = state.peoplePicked.has(p.id) ? [...state.peoplePicked] : [p.id];
+      ev.dataTransfer.effectAllowed = "move";
+      ev.dataTransfer.setData("text/plain", personLabel(p));
+      btn.classList.add("dragging");
+    });
+    btn.addEventListener("dragend", () => {
+      state.dragPeople = null;
+      btn.classList.remove("dragging");
+    });
+    const accepts = () => state.dragPeople && !(state.dragPeople.length === 1 && state.dragPeople[0] === p.id);
+    btn.addEventListener("dragover", (ev) => {
+      if (!accepts()) return;
+      ev.preventDefault();
+      btn.classList.add("drop-target");
+    });
+    btn.addEventListener("dragleave", (ev) => {
+      if (!btn.contains(ev.relatedTarget)) btn.classList.remove("drop-target");
+    });
+    btn.addEventListener("drop", (ev) => {
+      if (!accepts()) return;
+      ev.preventDefault();
+      btn.classList.remove("drop-target");
+      const ids = state.dragPeople;
+      state.dragPeople = null;
+      mergePeople(ids, p.id);
+    });
+  }
+
+  function personCard(p) {
+    const card = document.createElement("div");
+    card.className = `person-card${state.peoplePicked.has(p.id) ? " picked" : ""}`;
+    const btn = personButton(p);
+    btn.addEventListener("click", () => openPerson(p.id));
+    makePersonActive(btn, p);
+    const pick = document.createElement("input");
+    pick.type = "checkbox";
+    pick.checked = state.peoplePicked.has(p.id);
+    pick.setAttribute("aria-label", `选择 ${personLabel(p)}，${p.count} 个`);
+    pick.addEventListener("change", () => {
+      if (pick.checked) state.peoplePicked.add(p.id);
+      else state.peoplePicked.delete(p.id);
+      card.classList.toggle("picked", pick.checked);
+      renderPeoplePick();
+    });
+    card.append(btn, pick);
+    return card;
+  }
+
+  function renderPeoplePick() {
+    const n = state.peoplePicked.size;
+    $id("peoplePick").hidden = !n;
+    $id("peoplePickCount").textContent = `已选 ${n} 组`;
+    $id("pickMergeBtn").disabled = n < 2;
+    $id("pickHideBtn").textContent = state.showHidden ? "取消隐藏" : "隐藏";
+  }
+
   async function loadPeople() {
     try {
       state.people = await requestJson("/api/people");
@@ -1542,6 +1787,7 @@
     strip.replaceChildren(...inStrip.map((p) => {
       const btn = personButton(p);
       btn.title = p.name ? `搜索 ${p.name}` : "点击命名";
+      makePersonActive(btn, p);
       btn.addEventListener("click", () => {
         if (!p.name) { openPeopleDialog(p.id); return; }
         $id("query").value = p.name;
@@ -1570,11 +1816,13 @@
 
     const shown = state.showHidden ? hidden : data.people.filter((p) => !p.hidden);
     const grid = $id("peopleGrid");
-    grid.replaceChildren(...shown.slice(0, state.peopleShown).map((p) => {
-      const btn = personButton(p);
-      btn.addEventListener("click", () => openPerson(p.id));
-      return btn;
-    }));
+    const there = new Set(shown.map((p) => p.id));
+    state.peoplePicked.forEach((id) => { if (!there.has(id)) state.peoplePicked.delete(id); });
+    if (!state.dragPeople) grid.replaceChildren(...shown.slice(0, state.peopleShown).map(personCard));
+    renderPeoplePick();
+    const undo = $id("undoPeopleBtn");
+    undo.hidden = !data.undo;
+    undo.textContent = data.undo ? `撤销：${data.undo.label}` : "";
     const more = $id("morePeopleBtn");
     more.hidden = shown.length <= state.peopleShown;
     more.textContent = `显示更多（还有 ${shown.length - state.peopleShown} 个）`;
@@ -1609,6 +1857,10 @@
     showPeopleList();
     if (personId) openPerson(personId);
     else loadPeople();
+  }
+
+  function showPersonTitle() {
+    $id("peopleTitle").textContent = `${personLabel(state.person)} · ${state.person.total} 个照片和视频`;
   }
 
   function showPeopleList() {
@@ -1649,8 +1901,8 @@
       if (cover) $id("personCover").src = faceUrl(cover);
       $id("personHideBtn").textContent = data.person.hidden ? "取消隐藏" : "隐藏";
     }
-    state.person = { ...data.person, next: data.next_offset };
-    $id("peopleTitle").textContent = `${personLabel(data.person)} · ${data.total} 个照片和视频`;
+    state.person = { ...data.person, next: data.next_offset, total: data.total };
+    showPersonTitle();
     $id("peopleLead").hidden = true;
     $id("peopleList").hidden = true;
     $id("personView").hidden = false;
@@ -1675,6 +1927,7 @@
     img.src = `/api/thumb/${hit.id}?size=320${hit.best_t !== null ? `&t=${hit.best_t}` : ""}`;
     open.append(img, faceImg(hit.face_id));
     open.addEventListener("click", () => openGallery("person", index));
+    open.addEventListener("contextmenu", (ev) => tileMenu(ev, hit, index));
     const pick = document.createElement("input");
     pick.type = "checkbox";
     pick.setAttribute("aria-label", `${hit.name} 不是此人`);
@@ -1697,23 +1950,44 @@
 
   async function savePersonName(ev) {
     ev.preventDefault();
-    const { id } = state.person;
-    const name = $id("personName").value.trim();
+    if (await namePerson(state.person.id, $id("personName").value.trim())) showPeopleList();
+  }
+
+  /** Take faces away from the person on screen without losing the place in a long list. */
+  async function moveFaces(faceIds, body, message) {
     try {
-      await postJson("/api/people/update", { id, name });
-      showToast(name ? `已命名为「${name}」，现在可以直接搜索这个名字。` : "已清除姓名");
-      await loadPeople();
-      showPeopleList();
-    } catch (err) {
-      if (err.code !== "name_exists") { showToast(err.message, true); return; }
-      if (!window.confirm(`已经有一位「${name}」。是同一个人吗？\n\n确定后会把两组合并。`)) return;
-      try {
-        await postJson("/api/people/merge", { id, into: name });
-        showToast(`已合并到「${name}」`);
-        await loadPeople();
+      const result = await assignFaces(faceIds, body);
+      const gone = new Set(faceIds);
+      const left = state.personHits.filter((hit) => !gone.has(hit.face_id));
+      const removed = state.personHits.length - left.length;
+      state.personPicked.clear();
+      if (!state.people.people.some((p) => p.id === state.person.id)) {
         showPeopleList();
-      } catch (e) { showToast(e.message, true); }
-    }
+      } else if (result.person_id === state.person.id) {
+        openPerson(state.person.id);
+      } else {
+        state.personHits = left;
+        state.person.total -= removed;
+        if (state.person.next) state.person.next -= removed;
+        $id("personMedia").replaceChildren(...left.map(buildPersonTile));
+        showPersonTitle();
+        updatePicked();
+      }
+      toastWithUndo(message, result.undo);
+    } catch (err) { showToast(err.message, true); }
+  }
+
+  function tileMenu(ev, hit, index) {
+    const faces = state.personPicked.has(hit.face_id) ? [...state.personPicked] : [hit.face_id];
+    const many = faces.length > 1 ? `所选 ${faces.length} 张` : "";
+    openMenu(ev, [
+      [`${many}不是此人，移走`, () => moveFaces(faces, { ignore: true }, `已移走 ${faces.length} 张`)],
+      [`${many}其实是…`, async () => {
+        const name = await askName("其实是谁？");
+        if (name) moveFaces(faces, { name }, `已移到「${name}」`);
+      }],
+      ["看大图", () => openGallery("person", index)],
+    ]);
   }
 
   async function assignFaces(faceIds, body) {
@@ -1819,7 +2093,7 @@
       } catch (err) { showToast(err.message, true); }
     });
     $id("morePeopleBtn").addEventListener("click", () => { state.peopleShown += 60; renderPeople(); });
-    $id("showHiddenBtn").addEventListener("click", () => { state.showHidden = !state.showHidden; renderPeople(); });
+    $id("showHiddenBtn").addEventListener("click", () => { state.showHidden = !state.showHidden; state.peoplePicked.clear(); renderPeople(); });
     $id("clearPeopleBtn").addEventListener("click", async () => {
       if (!window.confirm("清除全部人脸数据、分组和姓名？\n\n照片和其他索引不受影响，但命名需要重新做。")) return;
       try {
@@ -1833,23 +2107,21 @@
     $id("personMoreBtn").addEventListener("click", () => openPerson(state.person.id, state.person.next));
     $id("personHideBtn").addEventListener("click", async () => {
       const { id, hidden } = state.person;
-      try {
-        await postJson("/api/people/update", { id, hidden: !hidden });
-        showToast(hidden ? "已取消隐藏" : "已隐藏，不再显示此人物");
-        await loadPeople();
-        showPeopleList();
-      } catch (err) { showToast(err.message, true); }
+      showPeopleList();
+      await hidePeople([id], !hidden);
     });
-    $id("moveBtn").addEventListener("click", async () => {
+    $id("moveBtn").addEventListener("click", () => {
       const name = $id("moveName").value.trim();
-      const { id } = state.person;
-      try {
-        await assignFaces([...state.personPicked], name ? { name } : {});
-        showToast(name ? `已移到「${name}」` : "已移到一个新的未命名人物");
-        if (state.people.people.some((p) => p.id === id)) openPerson(id);
-        else showPeopleList();
-      } catch (err) { showToast(err.message, true); }
+      moveFaces([...state.personPicked], name ? { name } : {},
+        name ? `已移到「${name}」` : "已移到一个新的未命名人物");
     });
+    $id("pickMergeBtn").addEventListener("click", mergePicked);
+    $id("pickHideBtn").addEventListener("click", () => hidePeople([...state.peoplePicked], !state.showHidden));
+    $id("pickClearBtn").addEventListener("click", () => { state.peoplePicked.clear(); renderPeople(); });
+    $id("undoPeopleBtn").addEventListener("click", () => { if (state.people.undo) undoPeople(state.people.undo); });
+    $id("nameForm").addEventListener("submit", (ev) => { ev.preventDefault(); $id("nameDialog").close("ok"); });
+    $id("nameCancelBtn").addEventListener("click", () => $id("nameDialog").close());
+    bindMenu();
   }
 
   // ---------------------------------------------------------------- places
