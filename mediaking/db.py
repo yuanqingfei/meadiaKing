@@ -114,6 +114,11 @@ class DB:
         if "file_key" not in cols:
             self.conn.execute("ALTER TABLE media ADD COLUMN file_key TEXT")
         self.conn.execute("CREATE INDEX IF NOT EXISTS idx_media_file_key ON media(file_key)")
+        # Whose group the user took a face out of, so the recycle bin can put it back.
+        if "removed_from" not in {r[1] for r in self.conn.execute("PRAGMA table_info(faces)")}:
+            self.conn.execute("ALTER TABLE faces ADD COLUMN removed_from INTEGER "
+                              "REFERENCES persons(id) ON DELETE SET NULL")
+        self.conn.execute("CREATE INDEX IF NOT EXISTS idx_faces_removed ON faces(removed_from)")
         self.conn.commit()
 
     # ---------------------------------------------------------------- kv
