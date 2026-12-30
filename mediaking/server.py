@@ -281,6 +281,7 @@ class MediaKingRequestHandler(BaseHTTPRequestHandler):
                 "/api/jobs/control", "/api/settings/index-gpu", "/api/settings/auto-index", "/api/settings/remote",
                 "/api/fs/pick-native", "/api/ui/open", "/api/shutdown",
                 "/api/people/scan", "/api/people/update", "/api/people/merge", "/api/people/clear",
+                "/api/people/hide", "/api/people/undo",
                 "/api/faces/assign", "/api/excluded", "/api/export/save", "/api/export/reveal", "/api/location/open", "/api/original/open",
             )
             if path not in routes:
@@ -334,7 +335,12 @@ class MediaKingRequestHandler(BaseHTTPRequestHandler):
                 fields = {k: body[k] for k in ("name", "hidden") if k in body}
                 self._send_json(200, {"person": service.engine.people.update(body.get("id"), **fields)})
             elif path == "/api/people/merge":
-                self._send_json(200, {"person": service.engine.people.merge(body.get("id"), body.get("into"))})
+                self._send_json(200, {"person": service.engine.people.merge(
+                    body.get("ids", body.get("id")), body.get("into"))})
+            elif path == "/api/people/hide":
+                self._send_json(200, service.engine.people.hide(body.get("ids"), body.get("hidden") is not False))
+            elif path == "/api/people/undo":
+                self._send_json(200, service.engine.people.undo(body.get("id")))
             elif path == "/api/people/clear":
                 if not self._is_loopback_client():
                     raise ServiceError("forbidden_remote_clear", "仅允许在本机清除人物数据", 403)
