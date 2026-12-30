@@ -29,7 +29,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 from . import __version__, config, place_report
-from .exports import Exporter, diagnostics_bytes, file_name, show_in_folder
+from .exports import Exporter, diagnostics_bytes, file_name, open_with_default, show_in_folder
 from .people import PeopleError
 from .proc import end_process
 from .report import BROWSER_IMAGES, thumb_jpeg, view_jpeg
@@ -281,7 +281,7 @@ class MediaKingRequestHandler(BaseHTTPRequestHandler):
                 "/api/jobs/control", "/api/settings/index-gpu", "/api/settings/auto-index", "/api/settings/remote",
                 "/api/fs/pick-native", "/api/ui/open", "/api/shutdown",
                 "/api/people/scan", "/api/people/update", "/api/people/merge", "/api/people/clear",
-                "/api/faces/assign", "/api/excluded", "/api/export/save", "/api/export/reveal", "/api/location/open",
+                "/api/faces/assign", "/api/excluded", "/api/export/save", "/api/export/reveal", "/api/location/open", "/api/original/open",
             )
             if path not in routes:
                 raise ServiceError("not_found", "接口不存在", 404)
@@ -388,10 +388,14 @@ class MediaKingRequestHandler(BaseHTTPRequestHandler):
                 folders = body.get("folders", body.get("folder"))
                 job = service.start_index(folders)
                 self._send_json(202, {"job": job})
-            elif path == "/api/location/open":
+            elif path in ("/api/location/open", "/api/original/open"):
                 if not self._is_loopback_client():
-                    raise ServiceError("forbidden_remote_folder", "只能在这台电脑上打开文件夹", 403)
+                    raise ServiceError("forbidden_remote_folder", "只能在这台电脑上打开", 403)
                 original = self._original_path(body.get("id"))
+                if path == "/api/original/open":
+                    open_with_default(original)
+                    self._send_json(200, {"ok": True})
+                    return
                 if not original.parent.is_dir():
                     raise ServiceError("folder_missing", "打不开这个文件夹：它可能已被移动或删除，或者移动硬盘、网络盘没有连接。", 404)
                 show_in_folder(original)

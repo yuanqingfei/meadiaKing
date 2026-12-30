@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from . import diagnostics, place_report
+from . import config, diagnostics, place_report
 from .db import DB
 from .service import ServiceError
 
@@ -39,6 +39,22 @@ def show_in_folder(path: Path) -> None:
         subprocess.Popen(f'explorer /select,"{path}"' if path.exists() else f'explorer "{path.parent}"')
     else:
         subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(path.parent)])
+
+
+def open_with_default(path: Path) -> None:
+    """Open a photo, video or audio file in the program the user chose for its type in the system."""
+    if path.suffix.lower() not in config.IMAGE_EXT | config.VIDEO_EXT | config.AUDIO_EXT:
+        raise ServiceError("not_media", "只能打开照片、视频和音频", 400)     # never run anything else
+    if not path.is_file():
+        raise ServiceError("original_missing", "打不开原文件：它可能已被移动或删除，或者移动硬盘、网络盘没有连接。", 404)
+    try:
+        if sys.platform == "win32":
+            os.startfile(path)
+        else:
+            subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(path)])
+    except OSError as exc:
+        raise ServiceError("no_program", f"系统没有能打开 {path.suffix} 的默认程序。请在 Windows 的「设置 → 应用 → 默认应用」"
+                           "里指定一个，或点「在浏览器看」。", 409) from exc
 
 
 class Exporter:

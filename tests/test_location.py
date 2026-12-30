@@ -11,7 +11,7 @@ import pytest
 from mediaking import exports
 from mediaking.db import DB
 from mediaking.server import MediaKingRequestHandler, create_server
-from mediaking.service import MediaService
+from mediaking.service import MediaService, ServiceError
 
 
 @pytest.fixture
@@ -57,9 +57,39 @@ def test_missing_folder_unknown_id_and_other_paths(api):
     assert not opened
 
 
+def test_original_opens_in_the_default_program(api, monkeypatch):
+    folder, ids, _, call = api
+    opened = []
+    monkeypatch.setattr(exports.os, "startfile", opened.append, raising=False)
+    monkeypatch.setattr(exports.sys, "platform", "win32")
+    assert call("/api/original/open", {"id": ids[0]}) == {"ok": True}
+    assert opened == [folder / "小明.jpg"]
+    with pytest.raises(urllib.error.HTTPError) as err:
+        call("/api/original/open", {"id": ids[1]})
+    assert err.value.code == 404
+
+    def nothing_registered(path):
+        raise OSError(1155, "no application")
+
+    monkeypatch.setattr(exports.os, "startfile", nothing_registered, raising=False)
+    with pytest.raises(urllib.error.HTTPError) as err:
+        call("/api/original/open", {"id": ids[0]})
+    assert err.value.code == 409 and "默认应用" in json.loads(err.value.read())["error"]["message"]
+
+
+def test_only_media_files_are_opened(tmp_path):
+    script = tmp_path / "x.bat"
+    script.write_text("")
+    with pytest.raises(ServiceError):
+        exports.open_with_default(script)
+
+
 def test_a_phone_cannot_open_folders_on_the_computer(api, monkeypatch):
     _, ids, opened, call = api
     monkeypatch.setattr(MediaKingRequestHandler, "_is_loopback_client", lambda self: False)
     with pytest.raises(urllib.error.HTTPError) as err:
         call("/api/location/open", {"id": ids[0]})
     assert err.value.code in (401, 403) and not opened
+    with pytest.raises(urllib.error.HTTPError) as err:
+        call("/api/original/open", {"id": ids[0]})
+    assert err.value.code in (401, 403)

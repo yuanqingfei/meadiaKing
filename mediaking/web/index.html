@@ -422,7 +422,8 @@
         </div>
         <div class="gallery-tools">
           <span id="galleryCounter" class="gallery-counter"></span>
-          <a id="galleryOriginal" class="gallery-original" href="#" target="_blank" rel="noopener">打开原文件</a>
+          <button id="galleryOpen" class="gallery-original" type="button" title="用这台电脑的默认程序打开，例如 ACDSee">打开原图</button>
+          <a id="galleryOriginal" class="gallery-original" href="#" target="_blank" rel="noopener">在浏览器看</a>
           <button id="galleryClose" class="gallery-close" type="button" aria-label="关闭">✕</button>
         </div>
       </header>
@@ -443,7 +444,7 @@
     </div>
   </dialog>
 
-  <div id="toast" class="toast" role="status" hidden></div>
+  <div id="toast" class="toast" role="status" popover="manual" hidden></div>
   <div id="exitScreen" class="exit-screen" hidden>
     <div class="exit-card">
       <div class="exit-mark" aria-hidden="true">✓</div>

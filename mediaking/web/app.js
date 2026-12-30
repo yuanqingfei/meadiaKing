@@ -99,8 +99,15 @@
     el.textContent = message;
     el.classList.toggle("error", Boolean(isError));
     el.hidden = false;
+    if (el.showPopover) {           // above an open dialog, which would cover it otherwise
+      if (el.matches(":popover-open")) el.hidePopover();
+      el.showPopover();
+    }
     if (state.toastTimer) clearTimeout(state.toastTimer);
-    state.toastTimer = setTimeout(() => { el.hidden = true; }, isError ? 6000 : 3800);
+    state.toastTimer = setTimeout(() => {
+      if (el.hidePopover) el.hidePopover();
+      el.hidden = true;
+    }, isError ? 6000 : 3800);
   }
 
   function showLoginScreen(message = "") {
@@ -632,7 +639,11 @@
     $id("galleryMeta").textContent = meta;
     $id("galleryCounter").textContent = `${index + 1} / ${items.length}`;
     $id("galleryOriginal").href = `/api/view/${hit.id}`;
-    $id("galleryOriginal").textContent = isVideo ? "打开原视频" : (isAudio ? "打开音频" : "打开原图");
+    const openLabel = isVideo ? "打开原视频" : (isAudio ? "打开音频" : "打开原图");
+    $id("galleryOpen").textContent = openLabel;
+    $id("galleryOpen").dataset.media = String(hit.id);
+    $id("galleryOpen").hidden = state.remote;          // a phone can only look at it in the browser
+    $id("galleryOriginal").textContent = state.remote ? openLabel : "在浏览器看";
     $id("galleryPrev").disabled = items.length < 2;
     $id("galleryNext").disabled = items.length < 2;
     $id("gallerySource").textContent = { ocr: "图片文字匹配", person: "人物照片", excluded: "被隔离的图片" }[state.gallery.source] || "搜索结果";
@@ -2218,6 +2229,12 @@
     });
 
     const gallery = $id("galleryDialog");
+    $id("galleryOpen").addEventListener("click", async (ev) => {
+      try {
+        await postJson("/api/original/open", { id: Number(ev.currentTarget.dataset.media) });
+        showToast("已用默认程序打开");
+      } catch (err) { showToast(err.message, true); }
+    });
     $id("galleryFolderOpen").addEventListener("click", openGalleryFolder);
     $id("galleryClose").addEventListener("click", closeGallery);
     $id("galleryPrev").addEventListener("click", () => stepGallery(-1));
