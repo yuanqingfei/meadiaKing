@@ -298,10 +298,20 @@
           <button class="btn btn-primary" id="scanPeopleBtn" type="button">开始识别人物</button>
           <span id="peopleStatus" class="muted" role="status"></span>
         </div>
+        <div class="people-foot">
+          <span class="muted people-tip">同一个人被分成几组？拖到一起，或勾选后合并。右键有更多操作。</span>
+          <button class="btn btn-quiet btn-sm" id="undoPeopleBtn" type="button" hidden>撤销</button>
+          <button class="btn btn-quiet btn-sm" id="showHiddenBtn" type="button" hidden></button>
+        </div>
+        <div id="peoplePick" class="people-pick" role="group" aria-label="对所选人物" hidden>
+          <span id="peoplePickCount"></span>
+          <button class="btn btn-primary btn-sm" id="pickMergeBtn" type="button">合并为一人</button>
+          <button class="btn btn-ghost btn-sm" id="pickHideBtn" type="button">隐藏</button>
+          <button class="btn btn-quiet btn-sm" id="pickClearBtn" type="button">取消选择</button>
+        </div>
         <div id="peopleGrid" class="people-grid"></div>
         <button class="btn btn-ghost btn-sm" id="morePeopleBtn" type="button" hidden></button>
         <div class="people-foot">
-          <button class="btn btn-quiet btn-sm" id="showHiddenBtn" type="button" hidden></button>
           <button class="btn btn-quiet btn-sm" id="clearPeopleBtn" type="button" hidden>清除所有人物数据</button>
         </div>
       </div>
@@ -447,6 +457,21 @@
     </div>
   </dialog>
 
+  <dialog id="nameDialog" class="dialog name-dialog" aria-labelledby="nameTitle">
+    <form id="nameForm" class="dialog-inner">
+      <h2 id="nameTitle">这是谁？</h2>
+      <div class="person-form">
+        <input id="nameInput" list="peopleNames" type="text" maxlength="40" autocomplete="off"
+               placeholder="例如：妈妈、小明" aria-labelledby="nameTitle">
+      </div>
+      <div class="dialog-actions">
+        <button class="btn btn-primary btn-sm" type="submit">确定</button>
+        <button class="btn btn-ghost btn-sm" id="nameCancelBtn" type="button">取消</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="contextMenu" class="context-menu" role="menu" popover="manual" hidden></div>
   <div id="toast" class="toast" role="status" popover="manual" hidden></div>
   <div id="exitScreen" class="exit-screen" hidden>
     <div class="exit-card">
