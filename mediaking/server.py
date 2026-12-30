@@ -29,7 +29,9 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 from . import __version__, config, place_report
+from .backup import Backup
 from .exports import Exporter, diagnostics_bytes, file_name, open_with_default, show_in_folder
+from .fs_browser import pick_file_native, pick_folder_native
 from .people import PeopleError
 from .proc import end_process
 from .report import BROWSER_IMAGES, thumb_jpeg, view_jpeg
@@ -41,6 +43,7 @@ LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 _SESSION_COOKIE = "mediaking_session"
 _LOGIN_WINDOW_SECONDS = 60.0
 _LOGIN_MAX_FAILURES = 5
+_BACKUP_ACTIONS = {f"/api/backup/{a}": a for a in ("save", "reveal", "open", "locate", "restore", "cancel")}
 QUIT_LIMIT_SECONDS = 4.0      # a confirmed quit never takes longer than this
 _RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
 STATIC_TYPES = {
@@ -281,7 +284,7 @@ class MediaKingRequestHandler(BaseHTTPRequestHandler):
                 "/api/jobs/control", "/api/settings/index-gpu", "/api/settings/auto-index", "/api/settings/remote",
                 "/api/fs/pick-native", "/api/ui/open", "/api/shutdown",
                 "/api/people/scan", "/api/people/update", "/api/people/merge", "/api/people/clear",
-                "/api/people/hide", "/api/people/undo",
+                "/api/people/hide", "/api/people/undo", *_BACKUP_ACTIONS,
                 "/api/faces/assign", "/api/excluded", "/api/export/save", "/api/export/reveal", "/api/location/open", "/api/original/open",
             )
             if path not in routes:
@@ -414,11 +417,17 @@ class MediaKingRequestHandler(BaseHTTPRequestHandler):
                     raise ServiceError("no_window", "应用窗口没有打开", 409)
                 self._send_json(200, exporter.reveal() if path.endswith("reveal") else
                                 exporter.save(body.get("what"), body.get("located") is not False))
+            elif path in _BACKUP_ACTIONS:
+                if not self._is_loopback_client():
+                    raise ServiceError("forbidden_remote_backup", "只能在装有 MediaKing 的电脑上备份和恢复", 403)
+                backup = self.server.backup
+                action = _BACKUP_ACTIONS[path]
+                result = backup.locate(body.get("folder")) if action == "locate" else getattr(backup, action)()
+                # Thumbnails are cached by number, and the restored index numbers its files differently.
+                self._send_json(200, result, extra_headers={"Clear-Site-Data": '"cache"'} if action == "restore" else None)
             elif path == "/api/fs/pick-native":
                 if not self._is_loopback_client():
                     raise ServiceError("forbidden_remote_picker", "远程访问不支持弹出本机系统选择框，请在列表点选或直接输入路径", 403)
-                from .fs_browser import pick_folder_native
-
                 self._send_json(200, pick_folder_native(body.get("initial_dir")))
             else:  # /api/shutdown — lets the local windowed app be stopped from its own UI
                 if not self._is_loopback_client():
@@ -715,8 +724,10 @@ class MediaKingHTTPServer(ThreadingHTTPServer):
         self.resident_mode = False
         self.on_open_ui = None
         self.exporter: Exporter | None = None       # only with the app window
+        self.backup = Backup(service, lambda title: pick_folder_native(title=title)["path"], pick_file_native)
         self.on_quit_request = None
         super().__init__(address, handler)
+        self.backup.clean_up()      # only now it is certain that no other MediaKing uses this index
 
     def update_password(self, new_password: str | None) -> None:
         """Thread-safely rotate the access password and session signing secret."""
