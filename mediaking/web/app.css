@@ -369,6 +369,7 @@ button.chip:hover { border-color: rgba(245, 176, 65, 0.65); background: #222b3c;
   user-select: none;
 }
 
+.search-toggle[hidden] { display: none; }
 .search-toggle:hover,
 .ocr-toggle:hover { background: rgba(255, 255, 255, 0.05); color: var(--fg); }
 .search-toggle input,

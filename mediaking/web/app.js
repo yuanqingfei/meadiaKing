@@ -1519,6 +1519,7 @@
     renderPeople();
   }
 
+  const STRIP_PEOPLE = 10;            // on the home page; the 「人物」 window has everybody
   function renderPeople() {
     const data = state.people;
     if (!data) return;
@@ -1532,9 +1533,13 @@
       return opt;
     }));
 
+    // Named people come first, then the unnamed groups seen most often.
+    const named = visible.filter((p) => p.name);
+    $id("namedOnlyLabel").hidden = !named.length;
+    const inStrip = named.length && $id("namedOnly").checked ? named : visible.slice(0, STRIP_PEOPLE);
     const strip = $id("peopleStrip");
     strip.hidden = !visible.length;
-    strip.replaceChildren(...visible.slice(0, 16).map((p) => {
+    strip.replaceChildren(...inStrip.map((p) => {
       const btn = personButton(p);
       btn.title = p.name ? `搜索 ${p.name}` : "点击命名";
       btn.addEventListener("click", () => {
@@ -2178,6 +2183,10 @@
       }
     });
 
+    $id("namedOnly").addEventListener("change", (ev) => {
+      try { localStorage.setItem("mediaking.namedOnly", ev.target.checked ? "1" : "0"); } catch (_err) { /* ignore */ }
+      renderPeople();
+    });
     $id("collapseBursts").addEventListener("change", () => {
       const checked = Boolean($id("collapseBursts").checked);
       state.collapseBursts = checked;
@@ -2304,6 +2313,7 @@
 
   async function init() {
     try {
+      $id("namedOnly").checked = localStorage.getItem("mediaking.namedOnly") === "1";
       const savedCollapse = localStorage.getItem("mediaking.collapseBursts") === "1";
       state.collapseBursts = savedCollapse;
       $id("collapseBursts").checked = savedCollapse;
