@@ -369,6 +369,7 @@ button.chip:hover { border-color: rgba(245, 176, 65, 0.65); background: #222b3c;
   user-select: none;
 }
 
+.search-toggle[hidden] { display: none; }
 .search-toggle:hover,
 .ocr-toggle:hover { background: rgba(255, 255, 255, 0.05); color: var(--fg); }
 .search-toggle input,
@@ -599,6 +600,11 @@ button.chip:hover { border-color: rgba(245, 176, 65, 0.65); background: #222b3c;
 .gallery-counter { color: #c4cfe4; font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 
 .gallery-original {
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  font-family: inherit;
   color: #f0c375;
   font-size: 12px;
   text-decoration: none;
@@ -1085,6 +1091,9 @@ progress::-moz-progress-bar { background: linear-gradient(90deg, var(--accent), 
 
 .toast {
   position: fixed;
+  top: auto;
+  right: auto;
+  margin: 0;
   left: 50%;
   bottom: 28px;
   z-index: 50;

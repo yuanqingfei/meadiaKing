@@ -85,6 +85,9 @@
           <button type="button" class="chip example" data-query="聚餐">聚餐</button>
           <button type="button" class="chip example" data-query="坐船的照片">坐船的照片</button>
           <div class="search-toggles">
+            <label class="search-toggle" id="namedOnlyLabel" title="首页的人物一栏只显示已经起了名字的人" hidden>
+              <input type="checkbox" id="namedOnly"> 只显示已命名人物
+            </label>
             <label class="search-toggle" title="把同一时段画面高度相似的连拍合并为一组，点击卡片可在灯箱内查看整组照片">
               <input type="checkbox" id="collapseBursts"> 折叠连拍
             </label>
@@ -422,7 +425,8 @@
         </div>
         <div class="gallery-tools">
           <span id="galleryCounter" class="gallery-counter"></span>
-          <a id="galleryOriginal" class="gallery-original" href="#" target="_blank" rel="noopener">打开原文件</a>
+          <button id="galleryOpen" class="gallery-original" type="button" title="用这台电脑的默认程序打开，例如 ACDSee">打开原图</button>
+          <a id="galleryOriginal" class="gallery-original" href="#" target="_blank" rel="noopener">在浏览器看</a>
           <button id="galleryClose" class="gallery-close" type="button" aria-label="关闭">✕</button>
         </div>
       </header>
@@ -443,7 +447,7 @@
     </div>
   </dialog>
 
-  <div id="toast" class="toast" role="status" hidden></div>
+  <div id="toast" class="toast" role="status" popover="manual" hidden></div>
   <div id="exitScreen" class="exit-screen" hidden>
     <div class="exit-card">
       <div class="exit-mark" aria-hidden="true">✓</div>

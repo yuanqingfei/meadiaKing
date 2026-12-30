@@ -99,8 +99,15 @@
     el.textContent = message;
     el.classList.toggle("error", Boolean(isError));
     el.hidden = false;
+    if (el.showPopover) {           // above an open dialog, which would cover it otherwise
+      if (el.matches(":popover-open")) el.hidePopover();
+      el.showPopover();
+    }
     if (state.toastTimer) clearTimeout(state.toastTimer);
-    state.toastTimer = setTimeout(() => { el.hidden = true; }, isError ? 6000 : 3800);
+    state.toastTimer = setTimeout(() => {
+      if (el.hidePopover) el.hidePopover();
+      el.hidden = true;
+    }, isError ? 6000 : 3800);
   }
 
   function showLoginScreen(message = "") {
@@ -632,7 +639,11 @@
     $id("galleryMeta").textContent = meta;
     $id("galleryCounter").textContent = `${index + 1} / ${items.length}`;
     $id("galleryOriginal").href = `/api/view/${hit.id}`;
-    $id("galleryOriginal").textContent = isVideo ? "打开原视频" : (isAudio ? "打开音频" : "打开原图");
+    const openLabel = isVideo ? "打开原视频" : (isAudio ? "打开音频" : "打开原图");
+    $id("galleryOpen").textContent = openLabel;
+    $id("galleryOpen").dataset.media = String(hit.id);
+    $id("galleryOpen").hidden = state.remote;          // a phone can only look at it in the browser
+    $id("galleryOriginal").textContent = state.remote ? openLabel : "在浏览器看";
     $id("galleryPrev").disabled = items.length < 2;
     $id("galleryNext").disabled = items.length < 2;
     $id("gallerySource").textContent = { ocr: "图片文字匹配", person: "人物照片", excluded: "被隔离的图片" }[state.gallery.source] || "搜索结果";
@@ -1508,6 +1519,7 @@
     renderPeople();
   }
 
+  const STRIP_PEOPLE = 10;            // on the home page; the 「人物」 window has everybody
   function renderPeople() {
     const data = state.people;
     if (!data) return;
@@ -1521,9 +1533,13 @@
       return opt;
     }));
 
+    // Named people come first, then the unnamed groups seen most often.
+    const named = visible.filter((p) => p.name);
+    $id("namedOnlyLabel").hidden = !named.length;
+    const inStrip = named.length && $id("namedOnly").checked ? named : visible.slice(0, STRIP_PEOPLE);
     const strip = $id("peopleStrip");
     strip.hidden = !visible.length;
-    strip.replaceChildren(...visible.slice(0, 16).map((p) => {
+    strip.replaceChildren(...inStrip.map((p) => {
       const btn = personButton(p);
       btn.title = p.name ? `搜索 ${p.name}` : "点击命名";
       btn.addEventListener("click", () => {
@@ -1604,10 +1620,19 @@
   }
 
   async function openPerson(id, offset = 0) {
+    const more = $id("personMoreBtn");
+    if (offset && more.disabled) return;
+    const request = {};
+    state.personRequest = request;
+    more.disabled = true;
     let data;
     try {
       data = await requestJson(`/api/people/${id}?offset=${offset}&limit=60`);
+      if (state.personRequest !== request) return;      // another person was opened meanwhile
+      more.disabled = false;
     } catch (err) {
+      if (state.personRequest !== request) return;
+      more.disabled = false;
       showToast(err.message, true);
       if (err.status === 404) { showPeopleList(); loadPeople(); }
       return;
@@ -1942,6 +1967,33 @@
     });
   }
 
+  // ---------------------------------------------------------------- loading more while scrolling
+  /** Press ``button`` when it scrolls into reach. It stays a normal button: for the keyboard, and
+   *  for another try after an error, because a round that added nothing does not repeat itself. */
+  function loadWhenReached(button, list) {
+    if (!("IntersectionObserver" in window)) return;
+    const root = button.closest("dialog");
+    const observer = new IntersectionObserver(async (entries) => {
+      if (!entries[entries.length - 1].isIntersecting || button.disabled) return;
+      const before = list.childElementCount;
+      button.click();
+      do {
+        await new Promise((resolve) => setTimeout(resolve, 60));
+      } while (button.disabled);
+      if (list.childElementCount === before) return;
+      observer.unobserve(button);           // still in reach on a tall screen? then once more
+      observer.observe(button);
+    }, { root, rootMargin: "0px 0px 700px 0px" });
+    observer.observe(button);
+  }
+
+  function bindAutoLoading() {
+    loadWhenReached($id("loadMoreBtn"), $id("results"));
+    loadWhenReached($id("personMoreBtn"), $id("personMedia"));
+    loadWhenReached($id("morePeopleBtn"), $id("peopleGrid"));
+    loadWhenReached($id("moreExcludedBtn"), $id("excludedGrid"));
+  }
+
   // ---------------------------------------------------------------- saving exports
   // The app window saves through its own dialog, so "open folder" opens the folder that was chosen.
   // A normal browser downloads the link as usual.
@@ -2131,6 +2183,10 @@
       }
     });
 
+    $id("namedOnly").addEventListener("change", (ev) => {
+      try { localStorage.setItem("mediaking.namedOnly", ev.target.checked ? "1" : "0"); } catch (_err) { /* ignore */ }
+      renderPeople();
+    });
     $id("collapseBursts").addEventListener("change", () => {
       const checked = Boolean($id("collapseBursts").checked);
       state.collapseBursts = checked;
@@ -2211,6 +2267,7 @@
     bindPeopleEvents();
     bindPlacesEvents();
     bindExcludedEvents();
+    bindAutoLoading();
 
     const dialog = $id("indexDialog");
     dialog.addEventListener("click", (ev) => {
@@ -2218,6 +2275,12 @@
     });
 
     const gallery = $id("galleryDialog");
+    $id("galleryOpen").addEventListener("click", async (ev) => {
+      try {
+        await postJson("/api/original/open", { id: Number(ev.currentTarget.dataset.media) });
+        showToast("已用默认程序打开");
+      } catch (err) { showToast(err.message, true); }
+    });
     $id("galleryFolderOpen").addEventListener("click", openGalleryFolder);
     $id("galleryClose").addEventListener("click", closeGallery);
     $id("galleryPrev").addEventListener("click", () => stepGallery(-1));
@@ -2250,6 +2313,7 @@
 
   async function init() {
     try {
+      $id("namedOnly").checked = localStorage.getItem("mediaking.namedOnly") === "1";
       const savedCollapse = localStorage.getItem("mediaking.collapseBursts") === "1";
       state.collapseBursts = savedCollapse;
       $id("collapseBursts").checked = savedCollapse;
