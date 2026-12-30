@@ -105,6 +105,7 @@
         <h2>还没有索引媒体</h2>
         <p>选择一个本机的媒体文件夹，MediaKing 会递归扫描其中的照片、视频和音频并在本机建立索引。</p>
         <button class="btn btn-primary" id="emptyIndexBtn" type="button">选择文件夹开始</button>
+        <button class="btn btn-ghost" data-restore type="button">从备份恢复…</button>
       </section>
 
       <section id="welcome" class="welcome" hidden>
@@ -235,6 +236,16 @@
           <button class="btn btn-ghost btn-sm" id="saveRemoteBtn" type="button">保存远程设置</button>
         </div>
         <p id="remoteUrlsHint" class="muted remote-urls-hint"></p>
+      </div>
+
+      <div id="backupBox" class="remote-access-box">
+        <strong>备份与恢复</strong>
+        <p class="muted backup-note">把索引（人物姓名、文字、地点等）存成一个文件，重装系统或换电脑后不用重新索引。不含照片本身，请另外备份照片。</p>
+        <div class="dialog-actions">
+          <button class="btn btn-ghost btn-sm" id="backupBtn" type="button">备份索引…</button>
+          <button class="btn btn-ghost btn-sm" data-restore type="button">从备份恢复…</button>
+          <span id="backupStatus" class="muted" role="status"></span>
+        </div>
       </div>
 
       <div id="videoCapability" class="capability-note" hidden></div>
@@ -384,6 +395,20 @@
     </div>
   </dialog>
 
+  <dialog id="restoreDialog" class="dialog" aria-labelledby="restoreTitle">
+    <div class="dialog-inner">
+      <h2 id="restoreTitle">从备份恢复</h2>
+      <p id="restoreSummary" class="path-text"></p>
+      <p id="restoreReplaces" class="muted"></p>
+      <div id="restoreFolders" class="restore-folders"></div>
+      <p id="restoreHint" class="muted"></p>
+      <div class="dialog-actions">
+        <button type="button" class="btn btn-primary" id="restoreBtn">恢复</button>
+        <button type="button" class="btn btn-ghost" id="restoreCancelBtn">取消</button>
+        <span id="restoreStatus" class="muted" role="status"></span>
+      </div>
+    </div>
+  </dialog>
   <dialog id="savedDialog" class="dialog small-dialog" aria-labelledby="savedTitle">
     <div class="dialog-inner">
       <header class="dialog-head">

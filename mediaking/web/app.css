@@ -1475,3 +1475,11 @@ button.places-row:hover, button.places-row:focus-visible { background: rgba(255,
 .places-note { margin: 12px 0 0; font-size: 12px; line-height: 1.6; }
 .known-folders { margin: 6px 0 0; font-size: 12.5px; word-break: break-all; }
 .ocr-toggle[hidden] { display: none; }
+
+.backup-note { margin: 6px 0 0; font-size: 13px; }
+#restoreTitle { margin: 0; font-size: 20px; font-weight: 650; }
+.restore-folders { display: grid; gap: 8px; margin: 14px 0; }
+.restore-folder { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; }
+.restore-folder.missing { border-color: var(--accent); }
+.restore-folder > div { flex: 1 1 260px; min-width: 0; overflow-wrap: anywhere; font-size: 13.5px; }
+.restore-folder .muted { display: block; font-size: 12.5px; }

@@ -2232,11 +2232,108 @@
     $id("savedCloseBtn").addEventListener("click", () => $id("savedDialog").close());
     $id("savedOpenBtn").addEventListener("click", async () => {
       try {
-        await postJson("/api/export/reveal", {});
+        await postJson(state.reveal, {});
       } catch (err) {
         $id("savedText").textContent = err.message;
       }
     });
+  }
+
+  // ---------------------------------------------------------------- backup and restore of the index
+  /** Run one step that may take minutes; its buttons rest and ``status`` says what is going on. */
+  async function backupStep(status, text, buttons, step) {
+    buttons.forEach((b) => { b.disabled = true; });
+    status.textContent = text;
+    try {
+      return await step();
+    } catch (err) {
+      showToast(err.message, true);
+      return null;
+    } finally {
+      buttons.forEach((b) => { b.disabled = false; });
+      status.textContent = "";
+    }
+  }
+
+  const backupButtons = () => [$id("backupBtn"), ...document.querySelectorAll("[data-restore]")];
+
+  async function saveBackup() {
+    const result = await backupStep($id("backupStatus"), "选好文件夹后开始备份，索引大时需要几分钟…", backupButtons(),
+      () => postJson("/api/backup/save", {}));
+    if (result && result.saved) {
+      showSaved("已备份", `已保存到：${result.path}（${Math.ceil(result.bytes / 1048576).toLocaleString()} MB）。里面有人物姓名、人脸数据、文件位置和识别出的文字，请妥善保管。`,
+        true, "/api/backup/reveal");
+    }
+  }
+
+  async function openBackup() {
+    const info = await backupStep($id("backupStatus"), "选好文件后开始检查备份…", backupButtons(),
+      () => postJson("/api/backup/open", {}));
+    if (info && info.opened) {
+      renderRestore(info);
+      $id("restoreDialog").showModal();
+    }
+  }
+
+  function renderRestore(info) {
+    const n = (v) => Number(v).toLocaleString();
+    $id("restoreSummary").textContent = `${info.name} · ${info.saved_at.replace("T", " ")} · ${n(info.photos)} 张照片，`
+      + `${n(info.videos)} 个视频，${n(info.audios)} 个音频，${n(info.people)} 位已命名人物`;
+    $id("restoreReplaces").textContent = info.replaces
+      ? `现在的索引（${n(info.replaces)} 个文件）会被替换，替换前会自动留一份。照片不受影响。` : "照片不受影响。";
+    const missing = info.folders.filter((f) => !f.found).length;
+    $id("restoreFolders").replaceChildren(...info.folders.map((folder, index) => {
+      const row = document.createElement("div");
+      row.className = `restore-folder${folder.found ? "" : " missing"}`;
+      const text = document.createElement("div");
+      text.textContent = folder.now === folder.path ? folder.path : `${folder.path} → ${folder.now}`;
+      const note = document.createElement("span");
+      note.className = "muted";
+      note.textContent = `${n(folder.count)} 个文件 · ` + (folder.found
+        ? `已找到（抽查 ${folder.checked} 个，在 ${folder.found} 个）` : "没有找到：换了盘符或文件夹，请指定新位置");
+      text.append(note);
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn btn-ghost btn-sm";
+      btn.textContent = "指定新位置…";
+      btn.addEventListener("click", async () => {
+        const buttons = [...$id("restoreDialog").querySelectorAll("button")];
+        const next = await backupStep($id("restoreStatus"), "请在弹出的窗口里选择文件夹…", buttons,
+          () => postJson("/api/backup/locate", { folder: index }));
+        if (next) renderRestore(next);
+      });
+      row.append(text, btn);
+      return row;
+    }));
+    $id("restoreHint").textContent = missing
+      ? `有 ${missing} 个文件夹没有找到。移动硬盘请先接上再重新选择备份；直接恢复也可以，但这些照片会打不开。` : "";
+    $id("restoreBtn").textContent = missing ? "仍然恢复" : "恢复";
+  }
+
+  async function restoreBackup() {
+    const buttons = [...$id("restoreDialog").querySelectorAll("button")];
+    const result = await backupStep($id("restoreStatus"), "正在恢复，请不要关闭程序…", buttons,
+      () => postJson("/api/backup/restore", {}));
+    if (!result) return;
+    try {
+      sessionStorage.setItem("mediaking.notice", `已恢复 ${Number(result.total).toLocaleString()} 个文件的索引。`
+        + (result.kept ? `原来的索引留在 ${result.kept}` : ""));
+    } catch (_err) { /* ignore */ }
+    window.location.reload();       // everything on screen belongs to the index before
+  }
+
+  function bindBackupEvents() {
+    $id("backupBtn").addEventListener("click", saveBackup);
+    document.querySelectorAll("[data-restore]").forEach((b) => b.addEventListener("click", openBackup));
+    $id("restoreBtn").addEventListener("click", restoreBackup);
+    $id("restoreCancelBtn").addEventListener("click", () => $id("restoreDialog").close());
+    $id("restoreDialog").addEventListener("cancel", (ev) => { if ($id("restoreBtn").disabled) ev.preventDefault(); });
+    $id("restoreDialog").addEventListener("close", () => { postJson("/api/backup/cancel", {}).catch(() => {}); });
+    try {
+      const notice = sessionStorage.getItem("mediaking.notice");
+      sessionStorage.removeItem("mediaking.notice");
+      if (notice) showToast(notice);
+    } catch (_err) { /* ignore */ }
   }
 
   // ---------------------------------------------------------------- loading more while scrolling
@@ -2271,7 +2368,8 @@
   // A normal browser downloads the link as usual.
   const IN_APP_WINDOW = new URLSearchParams(location.search).get("app") === "window";
 
-  function showSaved(title, text, canOpen) {
+  function showSaved(title, text, canOpen, reveal = "/api/export/reveal") {
+    state.reveal = reveal;
     $id("savedTitle").textContent = title;
     $id("savedText").textContent = text;
     $id("savedOpenBtn").hidden = !canOpen;
@@ -2540,6 +2638,7 @@
     bindPlacesEvents();
     bindExcludedEvents();
     bindAutoLoading();
+    bindBackupEvents();
 
     const dialog = $id("indexDialog");
     dialog.addEventListener("click", (ev) => {
@@ -2597,6 +2696,8 @@
       if (health && health.version) $id("versionInfo").textContent = `MediaKing v${health.version}`;
       if (health && health.remote) {
         state.remote = true;
+        $id("backupBox").hidden = true;     // files are chosen on the computer itself
+        document.querySelectorAll("[data-restore]").forEach((b) => { b.hidden = true; });
         $id("quitBtn").hidden = true;
         $id("localBadgeText").textContent = "私有直连 · 本机存储";
       }

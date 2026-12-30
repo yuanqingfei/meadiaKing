@@ -9,11 +9,13 @@ import hashlib
 import json
 import os
 import re
+import sqlite3
 import tempfile
 import time
 import threading
 import traceback
 import uuid
+from contextlib import closing, contextmanager
 from dataclasses import dataclass, field, fields as dataclass_fields
 from datetime import datetime
 from pathlib import Path
@@ -118,6 +120,7 @@ class MediaService:
         self._peak_rss = 0
         self._jobs: dict[str, Job] = {}
         self._active_job_id: str | None = None
+        self._hold = False                  # no task may start while the index is saved or replaced
         self._stop_event = threading.Event()
         self._auto_wake = threading.Event()
         self._auto_thread: threading.Thread | None = None
@@ -709,8 +712,45 @@ class MediaService:
         finally:
             Path(filename).unlink(missing_ok=True)
 
+    def require_idle(self) -> None:
+        with self._lock:
+            if self._active_job_id or self._hold:
+                raise ServiceError("job_in_progress", "后台任务正在运行。请先在「相册与索引」里暂停它，再备份或恢复。", 409)
+
+    @contextmanager
+    def exclusive(self):
+        """Keep background tasks away from the index; paused and new ones wait until this is over."""
+        with self._lock:
+            self.require_idle()
+            self._hold = True
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._hold = False
+                self._dispatch()
+
+    def replace_index(self, source: Path) -> None:
+        """Copy another index over the current one, in one transaction. Call within ``exclusive``."""
+        with self.engine._index_lock:
+            self.engine.invalidate()
+            with (closing(sqlite3.connect(str(source))) as src,
+                  closing(sqlite3.connect(str(self.engine.db_path), timeout=30)) as dst):
+                src.backup(dst)
+            self.engine.invalidate()
+        with self._lock:
+            for job in self._jobs.values():     # they were about the index that is gone
+                if job.state not in _TERMINAL:
+                    job.state = "cancelled"
+                    job.finished_at = job.updated_at = _now_iso()
+            self._save()
+            self._auto_index_minutes = self._init_auto_index_minutes(None)
+        if self._auto_index_minutes > 0:
+            self._ensure_auto_thread()
+        self._auto_wake.set()
+
     def _dispatch(self):
-        if self._active_job_id:
+        if self._active_job_id or self._hold:
             return
         job = next((j for j in self._jobs.values() if j.state == "queued"), None)
         if not job:
